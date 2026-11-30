@@ -194,6 +194,7 @@ function renderHome() {
     h("ul", { class: "rules" },
       h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
+      h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -252,10 +253,10 @@ const setEvent = (id, e) => events().doc(id).set({ ...e, by: myId, at: Date.now(
 /* Meldetakt: startet bei intervalMin (z. B. 20) und wird kürzer, bis MIN_IV (3 Min.).
    Es gilt jeweils der kürzere von zwei Takten:
    - Spielzeit: linear von intervalMin am Ende des Vorsprungs bis MIN_IV am Spielende
-   - Zielnähe: ab GOAL_FAR km Abstand zur Ziel-Linie intervalMin, bei GOAL_NEAR km MIN_IV
+   - Zielnähe: ab GOAlvFAR km Abstand zur Ziel-Linie intervalMin, bei GOAlvNEAR km MIN_IV
    Der Abstand wird an der Meldung des jeweiligen Takts gemessen (sonst an der letzten davor),
    so berechnen alle Geräte denselben Zeitplan. */
-const MIN_IV = 3, GOAL_FAR = 8, GOAL_NEAR = 0.5;
+const MIN_IV = 3, GOAlvFAR = 8, GOAlvNEAR = 0.5;
 const clamp01 = x => Math.max(0, Math.min(1, x));
 function revealPosFor(k, slotStart) {
   const own = G.events.find(e => e.id === "r" + k && e.lat != null);
@@ -267,7 +268,7 @@ function intervalAt(k, slotStart, first, end) {
   const max = G.game.intervalMin, min = Math.min(MIN_IV, max);
   const byTime = max - (max - min) * clamp01((slotStart - first) / Math.max(1, end - first));
   let byGoal = Infinity, dist = null; const gl = goalLine(), pos = revealPosFor(k, slotStart);
-  if (gl && pos) { dist = kmToLine(pos, gl.pts); byGoal = min + (max - min) * clamp01((dist - GOAL_NEAR) / (GOAL_FAR - GOAL_NEAR)); }
+  if (gl && pos) { dist = kmToLine(pos, gl.pts); byGoal = min + (max - min) * clamp01((dist - GOAlvNEAR) / (GOAlvFAR - GOAlvNEAR)); }
   const minutes = Math.max(min, Math.min(max, Math.round(Math.min(byTime, byGoal))));
   return { ms: minutes * 60000, minutes, reason: byGoal < byTime && Math.round(byGoal) < Math.round(byTime) ? "goal" : "time", dist };
 }
@@ -485,7 +486,7 @@ const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></d
 let mapSig = "";
 function drawMap(role) {
   if (!G.map || !G.layers) return;
-  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => p.pos?.t || 0).join();
+  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0)).join();
   if (sig === mapSig) return; mapSig = sig;
   G.layers.clearLayers();
   const pts = [];
@@ -506,9 +507,17 @@ function drawMap(role) {
     if (p.id === myId || p.role !== "hunter" || !p.pos || Date.now() - p.pos.t > 10 * 60000) continue;
     L.marker([p.pos.lat, p.pos.lng], { icon: pin("r") }).bindTooltip(`${p.nick} · ${ago(p.pos.t)}`).addTo(G.layers);
   }
-  // Ausschnitt nur anpassen, wenn eine neue Meldung kam
+  // Live-Position außerhalb des Spielfelds (für alle sichtbar)
+  const lives = liveRunners();
+  for (const p of lives) {
+    const l = p.live;
+    if (l.acc) L.circle([l.lat, l.lng], { radius: Math.max(l.acc, 20), color: "#c42b2b", weight: 1, fillOpacity: .15 }).addTo(G.layers);
+    L.marker([l.lat, l.lng], { icon: pin("live"), zIndexOffset: 2000 }).bindTooltip(`LIVE · ${p.nick} · ${ago(l.t)}`, { permanent: role === "hunter", direction: "top", offset: [0, -10] }).addTo(G.layers);
+    if (role === "hunter") pts.push([l.lat, l.lng]);
+  }
+  // Ausschnitt nur anpassen, wenn eine neue Meldung kam oder ein Live-Ping beginnt
   const last = reveals.at(-1);
-  const fitKey = (last?.id || "none") + (pts.length);
+  const fitKey = (last?.id || "none") + (pts.length) + (lives.length ? "live" : "");
   if (G.fitFor !== fitKey && pts.length && (last || !FIELD.loaded)) {
     G.fitFor = fitKey;
     if (pts.length === 1) G.map.setView(pts[0], 14); else G.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
@@ -624,6 +633,34 @@ async function maybeAutoReveal(ph) {
   } catch (x) { console.error(x); autoTried.delete(k); }
 }
 
+/* Live-Ping: Ist das gejagte Team außerhalb des Spielfelds, schickt sein Handy alle LIVE_EVERY ms
+   den Standort ins eigene Spielerdokument (Feld "live"). Zurück im Feld wird "live" gelöscht.
+   Damit ungenaues GPS an der Grenze nicht ständig umschaltet, gilt man erst als draußen,
+   wenn man mehr als min(Genauigkeit, 50 m) jenseits der Grenze ist. */
+const LIVE_EVERY = 10000, LIVE_STALE = 60000;
+const liveState = { busy: false, lastSent: 0 };
+function isOut(fix) { return FIELD.loaded && !inField(fix) && kmToEdge(fix) * 1000 > Math.min(fix.acc || 0, 50); }
+async function liveTick() {
+  const p = me();
+  if (!FIELD.loaded || G.game?.status !== "running" || p?.role !== "runner" || !GPS.fresh(30000) || liveState.busy) return;
+  const fix = GPS.fix, out = isOut(fix), on = !!p.live, now = Date.now();
+  const ref = db.doc(`games/${G.code}/players/${myId}`);
+  liveState.busy = true;
+  try {
+    if (out && (!on || now - liveState.lastSent >= LIVE_EVERY)) {
+      liveState.lastSent = now;
+      await ref.update({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since: p.live?.since || now } });
+      if (!on) { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
+    } else if (!out && on && inField(fix)) {
+      await ref.update({ live: null });
+      await addEvent({ type: "in" });
+      liveState.lastSent = 0;
+    }
+  } catch (x) { console.error(x); }
+  finally { liveState.busy = false; }
+}
+const liveRunners = () => G.game?.status === "running" ? G.players.filter(x => x.role === "runner" && x.live) : [];
+
 /* ---------- Live-Aktualisierung ---------- */
 function update() {
   renderGps();
@@ -641,7 +678,9 @@ function update() {
   if (g.status !== "running") { drawMap(role); return; }
   const ph = phase(), now = Date.now();
   if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
-  if (role === "runner") maybeAutoReveal(ph);
+  if (role === "runner") { maybeAutoReveal(ph); liveTick(); }
+  const lives = liveRunners();
+  if (role === "hunter") { const sig = lives.map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
 
   const board = $("#board");
   if (board) {
@@ -660,10 +699,22 @@ function update() {
         dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
         h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    for (const x of lives) {
+      const lv = x.live, stale = now - lv.t > LIVE_STALE;
+      const dist = role === "hunter" && GPS.fresh() ? km(GPS.fix, lv) : null;
+      kids.push(h("div", { class: "live-box" },
+        h("div", { class: "alert" }, role === "hunter"
+          ? `LIVE: ${x.nick} ist AUSSERHALB des Spielfelds – Standort live, bis das Team zurück ist`
+          : "LIVE: Ihr seid außerhalb des Spielfelds. Die Jäger sehen euch live, bis ihr wieder drin seid."),
+        h("div", { class: "meta" }, `Seit ${dur(now - lv.since)} draußen · ${fmtKm(kmToEdge(lv))} bis zur Grenze`,
+          stale ? ` · ⚠ letztes Signal ${ago(lv.t)}` : ` · aktualisiert ${ago(lv.t)}`,
+          dist != null ? ` · ${fmtKm(dist)} Luftlinie von dir` : null,
+          role === "hunter" ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${lv.lat},${lv.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
+    }
     if (last?.lat != null && !inField(last)) kids.push(h("div", { class: "alert" }, "Letzte Meldung liegt AUSSERHALB des Spielfelds!"));
     if (role === "runner" && GPS.fresh() && FIELD.loaded) {
       const here = GPS.fix, out = !inField(here), gl = goalLine();
-      if (out) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
+      if (out && !me()?.live) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
       else if (kmToEdge(here) < 0.3) kids.push(h("div", { class: "meta" }, `Nur noch ${fmtKm(kmToEdge(here))} bis zur Spielfeldgrenze.`));
       if (gl) kids.push(h("div", { class: "dist" }, `${fmtKm(kmToLine(here, gl.pts))} bis zum Ziel (${gl.name.replace(/^ziel:?\s*/i, "")})`));
     }
@@ -713,6 +764,8 @@ function renderFeed(role) {
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
       case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
+      case "out": return ["claim", "Spielfeld verlassen", `${who} ist außerhalb des Spielfelds. Standort ist jetzt live für alle Jäger.`];
+      case "in": return ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
       case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];

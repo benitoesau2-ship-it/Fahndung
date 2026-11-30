@@ -134,5 +134,9 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .pin{width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .pin.r{background:var(--runner)}.pin.h{background:var(--hunter)}.pin.me{background:#111;border-color:var(--flap-ink)}
 .pin.start{background:#28c850}
+.pin.live{background:var(--hunter);width:22px;height:22px;margin:-2px}
+@media (prefers-reduced-motion:no-preference){.pin.live{animation:livepulse 1.2s ease-out infinite}}
+@keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(196,43,43,.7)}100%{box-shadow:0 0 0 16px rgba(196,43,43,0)}}
+.board .live-box{display:grid;gap:4px}
 .board .dist{color:var(--flap-ink)}
 .maptoggle{font:600 .85rem var(--f-body);padding:7px 12px;border-radius:4px;border:2px solid rgba(0,0,0,.25);background:#fff;color:#15181a;box-shadow:0 1px 4px rgba(0,0,0,.3)}
