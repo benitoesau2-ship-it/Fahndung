@@ -431,7 +431,25 @@ function initMap(trail) {
   const el = $("#map"); if (!el) return;
   if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
   G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(G.map);
+  // Kartenansicht: Satellit (Standard) oder Straßenkarte, Umschalter oben rechts
+  const BASES = {
+    sat: () => L.layerGroup([
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, attribution: "Satellitenbild © Esri, Maxar, Earthstar Geographics" }),
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18 }),
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, opacity: .7 })]),
+    map: () => L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" })
+  };
+  let baseKey = LS.get("fahndung.base", "sat"), base = BASES[baseKey]().addTo(G.map);
+  const Toggle = L.Control.extend({ options: { position: "topright" }, onAdd() {
+    const btn = L.DomUtil.create("button", "maptoggle");
+    btn.type = "button"; btn.textContent = baseKey === "sat" ? "Karte" : "Satellit";
+    L.DomEvent.disableClickPropagation(btn);
+    btn.addEventListener("click", () => {
+      G.map.removeLayer(base); baseKey = baseKey === "sat" ? "map" : "sat"; LS.set("fahndung.base", baseKey);
+      base = BASES[baseKey]().addTo(G.map); base.bringToBack?.(); btn.textContent = baseKey === "sat" ? "Karte" : "Satellit";
+    });
+    return btn; } });
+  new Toggle().addTo(G.map);
   G.layers = L.layerGroup().addTo(G.map); mapSig = ""; G.fieldLayer = null;
   G.trail = trail;
   drawField();
