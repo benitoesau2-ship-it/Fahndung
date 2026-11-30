@@ -261,6 +261,7 @@ function renderHome() {
       h("li", null, h("b", null, "Grenzgänger"), "Einmal pro Spiel darf das gejagte Team 10 Minuten außerhalb des Spielfelds sein, ohne dass die Jäger es live sehen. Die Jäger sehen nur „Joker gezogen“, nicht welcher."),
       h("li", null, h("b", null, "Radar"), "Einmal pro Spiel sieht das gejagte Team die Standorte aller Jäger – ein einziger Ping, 10 Minuten lang auf der Karte. Die Jäger sehen nur „Joker gezogen“."),
       h("li", null, h("b", null, "Joker der Jäger"), "Je einmal pro Spiel für alle Jäger: Sofortortung (sofort eine Extra-Meldung), Live-Blick (3 Min. live) und Heiß-Kalt (5 Min. nur der Abstand). Die Gejagten sehen nur „Joker gezogen“."),
+      h("li", null, h("b", null, "Ein Joker auf einmal"), "Pro Team läuft immer nur ein Joker. Der nächste geht erst, wenn der laufende vorbei ist."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen nur „Joker gezogen“, ohne weitere Infos."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -634,12 +635,13 @@ function runnerPanel() {
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
         h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
         h("button", { type: "button", class: "ghost", id: "r-border", onclick: useBorder }, "Grenzgänger ziehen"),
-        h("button", { type: "button", class: "ghost", id: "r-radar", onclick: useRadar }, "Radar ziehen"))),
+        h("button", { type: "button", class: "ghost", id: "r-radar", onclick: useRadar }, "Radar ziehen")),
+      h("p", { class: "note", id: "r-jhint" })),
     err);
 }
 let jokerArmed = false;
 async function useJoker(e) {
-  const ph = phase(); if (!ph || ph.jokersLeft <= 0) return;
+  const ph = phase(); if (!ph || ph.jokersLeft <= 0 || activeJoker("runner")) return;
   const btn = e.currentTarget;
   if (!jokerArmed) { jokerArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { jokerArmed = false; update(); }, 4000); return; }
   jokerArmed = false; btn.disabled = true;
@@ -671,7 +673,7 @@ function hunterPanel() {
     h("h3", null, "Joker"),
     h("div", { class: "btns" }, ...Object.keys(HJ).map(k =>
       h("button", { type: "button", class: "ghost", id: "hj-" + k, onclick: e => useHJoker(k, e.currentTarget) }, HJ[k].name))),
-    h("p", { class: "note" }, "Jeder Joker einmal pro Spiel für alle Jäger zusammen. Die Gejagten sehen nur „Joker gezogen“."),
+    h("p", { class: "note", id: "h-jhint" }),
     err);
 }
 
@@ -729,8 +731,20 @@ const PING_ANSWER = 15 * 60000;
 const hjEvent = k => G.events.find(e => e.id === "hj_" + k) || null;
 const hjLeft = (k, now = Date.now()) => { const e = hjEvent(k); return e ? Math.max(0, e.at + HJ[k].ms - now) : 0; };
 const hjArmed = {};
+/* Pro Team läuft immer nur ein Joker gleichzeitig. Liefert den laufenden Joker des Teams oder null. */
+function activeJoker(role, now = Date.now()) {
+  if (role === "runner") {
+    if (borderLeft(now)) return { name: "Grenzgänger", left: borderLeft(now) };
+    if (radarLeft(now)) return { name: "Radar", left: radarLeft(now) };
+  } else {
+    const pe = hjEvent("ping");
+    if (pe && now < pe.at + PING_ANSWER && !G.events.some(x => x.id === "pingrev")) return { name: "Sofortortung", left: pe.at + PING_ANSWER - now };
+    for (const k of ["peek", "hot"]) if (hjLeft(k, now)) return { name: HJ[k].name, left: hjLeft(k, now) };
+  }
+  return null;
+}
 async function useHJoker(k, btn) {
-  const ph = phase(); if (hjEvent(k) || !ph?.hunting) return;
+  const ph = phase(); if (hjEvent(k) || !ph?.hunting || activeJoker("hunter")) return;
   if (!hjArmed[k]) { hjArmed[k] = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { hjArmed[k] = false; update(); }, 4000); return; }
   hjArmed[k] = false; btn.disabled = true;
   try { await setEvent("hj_" + k, { type: "hjoker", kind: k }); buzz(200); } catch (x) { console.error(x); }
@@ -804,7 +818,7 @@ const compass = (a, b) => { const r = x => x * Math.PI / 180, y = Math.sin(r(b.l
   return ["N", "NO", "O", "SO", "S", "SW", "W", "NW"][Math.round(((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) / 45) % 8]; };
 let radarArmed = false;
 async function useRadar(e) {
-  if (radarPass() || G.game?.status !== "running") return;
+  if (radarPass() || G.game?.status !== "running" || activeJoker("runner")) return;
   const btn = e.currentTarget;
   if (!radarArmed) { radarArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { radarArmed = false; update(); }, 4000); return; }
   radarArmed = false; btn.disabled = true;
@@ -822,7 +836,7 @@ function radarAnswer() { // läuft auf den Jäger-Handys
 }
 let borderArmed = false;
 async function useBorder(e) {
-  if (borderPass() || G.game?.status !== "running") return;
+  if (borderPass() || G.game?.status !== "running" || activeJoker("runner")) return;
   const btn = e.currentTarget;
   if (!borderArmed) { borderArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { borderArmed = false; update(); }, 4000); return; }
   borderArmed = false; btn.disabled = true;
@@ -945,19 +959,22 @@ function update() {
     rh.textContent = (!ph.hunting ? `Euer Vorsprung läuft. Die erste Meldung geht um ${clock(ph.first)} Uhr automatisch raus.`
       : ph.due ? `Meldung fällig seit ${clock(ph.slotStart)} Uhr.`
       : `Meldung für diesen Takt ist raus. Nächste automatisch um ${clock(ph.next)} Uhr.`) + gpsNote;
+    const aj = activeJoker("runner", now);
     const rb = $("#r-radar"); if (rb && !radarArmed) { const r = radarPass();
-      rb.textContent = !r ? "Radar ziehen (Jäger einmal orten)" : radarLeft(now) > 0 ? `Radar · sichtbar noch ${dur(radarLeft(now))}` : "Radar verbraucht"; rb.disabled = !!r; }
+      rb.textContent = !r ? "Radar ziehen (Jäger einmal orten)" : radarLeft(now) > 0 ? `Radar · sichtbar noch ${dur(radarLeft(now))}` : "Radar verbraucht"; rb.disabled = !!r || !!aj; }
     const bb = $("#r-border"); if (bb && !borderArmed) { const b = borderPass();
-      bb.textContent = !b ? "Grenzgänger ziehen (10 Min. ohne Live-Ping)" : borderLeft(now) > 0 ? `Grenzgänger läuft · ${dur(borderLeft(now))}` : "Grenzgänger verbraucht"; bb.disabled = !!b; }
-    const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0; }
+      bb.textContent = !b ? "Grenzgänger ziehen (10 Min. ohne Live-Ping)" : borderLeft(now) > 0 ? `Grenzgänger läuft · ${dur(borderLeft(now))}` : "Grenzgänger verbraucht"; bb.disabled = !!b || !!aj; }
+    const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0 || !!aj; }
+    const jh = $("#r-jhint"); if (jh) jh.textContent = aj ? `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.` : "";
   }
   const hh = $("#h-hint");
   if (hh) { hh.textContent = ph.hunting ? `Die Jagd läuft. Nächste Meldung um ${clock(ph.next)} Uhr.` : `Ihr dürft um ${clock(ph.first)} Uhr losfahren.`;
     const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting;
-    const desc = { ping: "sofort eine Meldung", peek: "3 Min. live", hot: "5 Min. Abstand" };
+    const desc = { ping: "sofort eine Meldung", peek: "3 Min. live", hot: "5 Min. Abstand" }, aj = activeJoker("hunter", now);
     for (const k of Object.keys(HJ)) { const b = $("#hj-" + k); if (!b || hjArmed[k]) continue; const e = hjEvent(k), left = hjLeft(k, now);
       b.textContent = !e ? `${HJ[k].name} (${desc[k]})` : left ? `${HJ[k].name} läuft · ${dur(left)}` : `${HJ[k].name} verbraucht`;
-      b.disabled = !!e || !ph.hunting; } }
+      b.disabled = !!e || !ph.hunting || !!aj; }
+    const jh = $("#h-jhint"); if (jh) jh.textContent = aj ? `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.` : "Jeder Joker einmal pro Spiel für alle Jäger zusammen. Die Gejagten sehen nur „Joker gezogen“."; }
   drawMap(role);
 }
 let ending = false;
