@@ -162,7 +162,7 @@ function renderHome() {
   } },
     h("h2", null, "Neue Jagd anlegen"),
     h("div", { class: "fields" },
-      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Jagd durch Hessen", maxlength: "60" })),
+      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Fahndung Müden–Hohne", maxlength: "60" })),
       h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "c-nick", name: "nick", value: LS.get("fahndung.nick", ""), maxlength: "24", placeholder: "z. B. Lena", required: true }))),
     h("div", { class: "fields" },
       h("label", { class: "f" }, "Spieldauer (Std.)", h("input", { id: "c-dur", name: "dur", type: "number", min: "0.5", max: "24", step: "0.5", value: "4" })),
@@ -320,6 +320,7 @@ function build(key) {
         h("div", { class: "where" }, "Warten auf Abfahrt"),
         h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} Min. · ${g.jokers} Joker`)),
       gpsBar(),
+      h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
         h("div", { class: "panel" },
           h("h3", null, "Startklar?"),
@@ -328,6 +329,7 @@ function build(key) {
           h("p", { class: "note", id: "lobby-hint" }),
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
         side(roster, feedPanel))));
+    initMap(false);
     return;
   }
 
@@ -360,14 +362,79 @@ function build(key) {
 }
 function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != null); for (let i = 1; i < pts.length; i++) d += km(pts[i - 1], pts[i]); return d; }
 
+/* ---------- Spielfeld (spielfeld.kml) ---------- */
+// Lädt Polygon, Linien und Punkte aus spielfeld.kml im selben Ordner.
+// Neues Spielfeld = einfach die Datei spielfeld.kml austauschen.
+const FIELD = { poly: null, lines: [], points: [], name: "", desc: "", loaded: false };
+function kmlColor(c, fallback) { // KML: aabbggrr
+  if (!c || c.length !== 8) return fallback;
+  return { color: "#" + c.slice(6, 8) + c.slice(4, 6) + c.slice(2, 4), opacity: parseInt(c.slice(0, 2), 16) / 255 };
+}
+const parseCoords = t => t.trim().split(/\s+/).map(x => x.split(",").map(Number)).filter(a => a.length >= 2 && !isNaN(a[0]) && !isNaN(a[1])).map(a => [a[1], a[0]]);
+async function loadField() {
+  try {
+    const r = await fetch("spielfeld.kml", { cache: "no-cache" }); if (!r.ok) return;
+    const x = new DOMParser().parseFromString(await r.text(), "application/xml");
+    const styles = {};
+    x.querySelectorAll("Style").forEach(st => { styles[st.getAttribute("id")] = {
+      line: st.querySelector("LineStyle > color")?.textContent.trim(), width: +(st.querySelector("LineStyle > width")?.textContent || 3),
+      fill: st.querySelector("PolyStyle > color")?.textContent.trim() }; });
+    x.querySelectorAll("Placemark").forEach(pm => {
+      const name = pm.querySelector("name")?.textContent.trim() || "", desc = pm.querySelector("description")?.textContent.trim() || "";
+      const st = styles[(pm.querySelector("styleUrl")?.textContent || "").replace("#", "")] || {};
+      const poly = pm.querySelector("Polygon outerBoundaryIs coordinates"), line = pm.querySelector("LineString coordinates"), pt = pm.querySelector("Point coordinates");
+      if (poly && !FIELD.poly) { FIELD.poly = parseCoords(poly.textContent); FIELD.name = name; FIELD.desc = desc; FIELD.style = st; }
+      else if (line) FIELD.lines.push({ name, pts: parseCoords(line.textContent), style: st, goal: /^ziel/i.test(name) });
+      else if (pt) FIELD.points.push({ name, desc, pt: parseCoords(pt.textContent)[0] });
+    });
+    FIELD.loaded = !!(FIELD.poly && FIELD.poly.length > 2);
+    if (FIELD.loaded) { G.fitFor = null; mapSig = ""; feedSig = ""; drawField(); update(); }
+  } catch (e) { console.warn("Spielfeld nicht geladen", e); }
+}
+function inField(p) { // Punkt-in-Polygon (Ray Casting)
+  if (!FIELD.loaded) return true;
+  const poly = FIELD.poly; let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [yi, xi] = poly[i], [yj, xj] = poly[j];
+    if ((yi > p.lat) !== (yj > p.lat) && p.lng < (xj - xi) * (p.lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function kmToLine(p, pts) { // kürzester Abstand Punkt–Linienzug in km (lokal eben genähert)
+  const k = Math.cos(p.lat * Math.PI / 180), X = q => [q[1] * k * 111.32, q[0] * 110.57], P = X([p.lat, p.lng]);
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const A = X(pts[i - 1]), B = X(pts[i]), dx = B[0] - A[0], dy = B[1] - A[1];
+    const t = Math.max(0, Math.min(1, ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy));
+  }
+  return best;
+}
+const goalLine = () => FIELD.lines.find(l => l.goal);
+function kmToEdge(p) { return FIELD.loaded ? kmToLine(p, [...FIELD.poly, FIELD.poly[0]]) : Infinity; }
+function drawField() {
+  if (!G.map || !FIELD.loaded || !window.L) return;
+  if (G.fieldLayer) G.fieldLayer.remove();
+  G.fieldLayer = L.layerGroup().addTo(G.map);
+  const fs = FIELD.style || {}, edge = kmlColor(fs.line, { color: "#e61e1e", opacity: 1 }), fill = kmlColor(fs.fill, { color: "#e61e1e", opacity: .2 });
+  L.polygon(FIELD.poly, { color: edge.color, weight: fs.width || 3, opacity: edge.opacity, fillColor: fill.color, fillOpacity: Math.min(fill.opacity, .15), interactive: false }).addTo(G.fieldLayer);
+  for (const l of FIELD.lines) {
+    const c = kmlColor(l.style.line, { color: "#1e8cff", opacity: 1 });
+    L.polyline(l.pts, { color: c.color, weight: l.style.width || 4, opacity: c.opacity }).bindTooltip(l.name, { sticky: true }).addTo(G.fieldLayer);
+  }
+  for (const p of FIELD.points) L.marker(p.pt, { icon: L.divIcon({ className: "", html: '<div class="pin start"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) })
+    .bindTooltip(p.name + (p.desc ? " – " + p.desc : "")).addTo(G.fieldLayer);
+}
+
 /* ---------- Karte ---------- */
 function initMap(trail) {
   const el = $("#map"); if (!el) return;
   if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
   G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(G.map);
-  G.layers = L.layerGroup().addTo(G.map); mapSig = "";
+  G.layers = L.layerGroup().addTo(G.map); mapSig = ""; G.fieldLayer = null;
   G.trail = trail;
+  drawField();
   setTimeout(() => G.map?.invalidateSize(), 50);
 }
 const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] });
@@ -398,9 +465,11 @@ function drawMap(role) {
   // Ausschnitt nur anpassen, wenn eine neue Meldung kam
   const last = reveals.at(-1);
   const fitKey = (last?.id || "none") + (pts.length);
-  if (G.fitFor !== fitKey && pts.length) {
+  if (G.fitFor !== fitKey && pts.length && (last || !FIELD.loaded)) {
     G.fitFor = fitKey;
     if (pts.length === 1) G.map.setView(pts[0], 14); else G.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
+  } else if (!last && FIELD.loaded && G.fitFor !== "field") {
+    G.fitFor = "field"; G.map.fitBounds(FIELD.poly, { padding: [20, 20] });
   }
 }
 
@@ -545,6 +614,13 @@ function update() {
         dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
         h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    if (last?.lat != null && !inField(last)) kids.push(h("div", { class: "alert" }, "Letzte Meldung liegt AUSSERHALB des Spielfelds!"));
+    if (role === "runner" && GPS.fresh() && FIELD.loaded) {
+      const here = GPS.fix, out = !inField(here), gl = goalLine();
+      if (out) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
+      else if (kmToEdge(here) < 0.3) kids.push(h("div", { class: "meta" }, `Nur noch ${fmtKm(kmToEdge(here))} bis zur Spielfeldgrenze.`));
+      if (gl) kids.push(h("div", { class: "dist" }, `${fmtKm(kmToLine(here, gl.pts))} bis zum Ziel (${gl.name.replace(/^ziel:?\s*/i, "")})`));
+    }
     if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - g.graceMin * 60000)}`));
     else if (ph.due) kids.push(h("div", { class: "alert" }, role === "runner" ? (GPS.fresh() ? "Sende Standort …" : "Meldung fällig – GPS einschalten oder von Hand melden!") : "Meldung fällig – gleich wissen wir mehr."));
     board.replaceChildren(...kids);
@@ -590,7 +666,7 @@ function renderFeed(role) {
     const who = nickOf(e.by);
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
-      case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note].filter(Boolean).join(" · ")];
+      case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
       case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
@@ -607,3 +683,4 @@ function renderFeed(role) {
 
 setInterval(() => { if (G.game?.status === "running" || GPS.watch != null) update(); }, 1000);
 boot();
+loadField();

@@ -133,3 +133,5 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .leaflet-container{font-family:var(--f-body)}
 .pin{width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .pin.r{background:var(--runner)}.pin.h{background:var(--hunter)}.pin.me{background:#111;border-color:var(--flap-ink)}
+.pin.start{background:#28c850}
+.board .dist{color:var(--flap-ink)}
