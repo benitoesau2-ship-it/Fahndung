@@ -222,10 +222,27 @@ const autoTried = new Set();
 function boot() {
   const c = $("#conn"); c.className = "pill " + (isLive ? "on" : "off");
   $("#conn-t").textContent = isLive ? "Online" : "Demo – nur dieses Gerät";
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator && location.protocol === "https:") setupUpdates();
   if (LS.get("fahndung.gps", false)) GPS.start();
   window.addEventListener("hashchange", route);
   route();
+}
+/* Updates: Der Service Worker holt Dateien immer frisch vom Server (Cache nur ohne Netz).
+   Beim Öffnen und beim Zurückkehren in die App wird nach einer neuen Version gesucht;
+   ist eine da, lädt die Seite einmal neu – aber nie mitten in einer Eingabe. */
+function setupUpdates() {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return; // erste Installation: nichts neu laden
+    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) && document.activeElement.value;
+    if (typing) { document.addEventListener("focusout", () => location.reload(), { once: true }); return; }
+    reloading = true; location.reload();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+  }).catch(() => {});
 }
 function route() {
   const raw = (location.hash || "").slice(1), code = raw.toUpperCase();
