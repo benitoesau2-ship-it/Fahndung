@@ -1,0 +1,12 @@
+{
+  "name": "Fahndung",
+  "short_name": "Fahndung",
+  "description": "Verfolgungsjagd mit Bus und Bahn – mit GPS-Standortmeldungen.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14171a",
+  "theme_color": "#14171a",
+  "lang": "de",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

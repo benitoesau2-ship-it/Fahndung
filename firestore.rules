@@ -1,0 +1,25 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Spiele: nur wer den Code kennt, kann ein Spiel lesen. Auflisten aller Spiele ist gesperrt.
+    match /games/{code} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if code.size() == 5 && request.resource.data.status == "lobby";
+      allow update: if request.resource.data.keys().hasOnly(
+        ["name","status","host","createdAt","durationMin","headstartMin","intervalMin","jokers","graceMin",
+         "claim","startedAt","endedAt","caughtBy","caughtAt"]);
+      allow delete: if false;
+
+      match /players/{pid} {
+        allow read: if true;
+        allow write: if request.resource == null || request.resource.data.nick is string && request.resource.data.nick.size() <= 24;
+      }
+      match /events/{eid} {
+        allow read: if true;
+        allow create, update: if request.resource.data.type is string && request.resource.data.at is number;
+        allow delete: if false;
+      }
+    }
+  }
+}

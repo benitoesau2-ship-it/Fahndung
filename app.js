@@ -1,0 +1,609 @@
+"use strict";
+/* =========================================================================
+   Fahndung – Verfolgungsjagd mit Bus & Bahn, GPS-Standortmeldungen
+   Daten: Firebase Firestore (Compat-SDK), Karte: Leaflet + OpenStreetMap
+   ========================================================================= */
+
+/* ---------- Helfer ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  if (props) for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return el;
+}
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const rid = (n = 16) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+const CODE_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), b => CODE_ABC[b % CODE_ABC.length]).join("");
+const pad = n => String(n).padStart(2, "0");
+function dur(ms) { ms = Math.max(0, ms); const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60; return hh ? `${hh}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`; }
+const clock = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function ago(t) { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "gerade eben" : m < 60 ? `vor ${m} Min.` : `vor ${Math.floor(m / 60)} Std. ${m % 60} Min.`; }
+function flaps(str, size) { return h("div", { class: "flaps " + size, "aria-label": str }, [...str].map(c => h("span", { class: /[:.\s,]/.test(c) ? "sep" : null, "aria-hidden": "true" }, c === " " ? " " : c))); }
+function km(a, b) { const R = 6371, r = x => x * Math.PI / 180; const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(s)); }
+const fmtKm = d => d < 1 ? `${Math.round(d * 1000)} m` : `${d.toFixed(d < 10 ? 1 : 0).replace(".", ",")} km`;
+const fmtCoord = p => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
+const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
+const MODES = ["Zug (Fernverkehr)", "Regionalzug", "S-Bahn", "U-Bahn", "Tram", "Bus", "Zu Fuß", "Fähre", "Steht / wartet"];
+
+/* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
+function memDB() {
+  const docs = new Map(), dl = new Map(), cl = new Map();
+  const parent = p => p.split("/").slice(0, -1).join("/");
+  const sDoc = p => { const d = docs.get(p); return { id: p.split("/").pop(), exists: !!d, data: () => d && structuredClone(d) }; };
+  const sCol = c => { const out = []; for (const p of docs.keys()) if (parent(p) === c) out.push(sDoc(p)); return { docs: out, size: out.length, empty: !out.length }; };
+  const notify = p => { (dl.get(p) || []).forEach(f => f(sDoc(p))); const c = parent(p); (cl.get(c) || []).forEach(f => f(sCol(c))); };
+  const sub = (m, k, f, snap) => { m.set(k, [...(m.get(k) || []), f]); setTimeout(() => f(snap())); return () => m.set(k, (m.get(k) || []).filter(x => x !== f)); };
+  const doc = p => ({ id: p.split("/").pop(), path: p,
+    get: async () => sDoc(p),
+    set: async d => { docs.set(p, structuredClone(d)); notify(p); },
+    update: async d => { if (!docs.has(p)) throw { code: "not-found" }; docs.set(p, { ...docs.get(p), ...structuredClone(d) }); notify(p); },
+    delete: async () => { docs.delete(p); notify(p); },
+    onSnapshot: (f) => sub(dl, p, f, () => sDoc(p)) });
+  const col = c => { const q = { path: c, get: async () => sCol(c), onSnapshot: (f) => sub(cl, c, f, () => sCol(c)),
+    doc: id => doc(c + "/" + (id || rid())), add: async d => { const r = doc(c + "/" + rid()); await r.set(d); return r; } }; return q; };
+  return { doc, collection: col };
+}
+const cfg = window.FAHNDUNG_FIREBASE || {};
+const live = !!(cfg.apiKey && cfg.projectId && window.firebase);
+let db;
+if (live) {
+  try { firebase.initializeApp(cfg); db = firebase.firestore();
+    db.enablePersistence?.({ synchronizeTabs: true }).catch(() => {}); }
+  catch (e) { console.error(e); }
+}
+const isLive = !!db;
+if (!db) db = memDB();
+const exists = s => typeof s.exists === "function" ? s.exists() : s.exists;
+
+let myId = LS.get("fahndung.pid", null);
+if (!myId) { myId = rid(); LS.set("fahndung.pid", myId); }
+
+/* ---------- GPS ---------- */
+const GPS = {
+  watch: null, fix: null, err: null, lastShare: 0,
+  supported: "geolocation" in navigator,
+  start() {
+    if (!this.supported) { this.err = "Dieser Browser kann keinen Standort liefern."; update(); return; }
+    if (this.watch != null) return;
+    this.err = null;
+    this.watch = navigator.geolocation.watchPosition(p => {
+      this.fix = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), speed: p.coords.speed, t: Date.now() };
+      this.err = null; LS.set("fahndung.gps", true); onFix();
+    }, e => {
+      this.err = e.code === 1 ? "Standortzugriff abgelehnt. Erlaube ihn in den Browser- bzw. Handy-Einstellungen für diese Seite."
+        : e.code === 3 ? "Noch kein GPS-Signal. Geh ans Fenster oder nach draußen." : "Standort gerade nicht verfügbar.";
+      if (e.code === 1) { navigator.geolocation.clearWatch(this.watch); this.watch = null; LS.set("fahndung.gps", false); }
+      update();
+    }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+    keepAwake();
+    update();
+  },
+  stop() { if (this.watch != null) navigator.geolocation.clearWatch(this.watch); this.watch = null; LS.set("fahndung.gps", false); update(); },
+  fresh(maxAge = 120000) { return !!this.fix && Date.now() - this.fix.t < maxAge; }
+};
+let wake = null;
+async function keepAwake() { try { if (!wake && document.visibilityState === "visible") { wake = await navigator.wakeLock?.request("screen"); wake?.addEventListener("release", () => wake = null); } } catch {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { if (GPS.watch != null) keepAwake(); update(); } });
+
+const geoCache = new Map();
+async function placeName(p) {
+  const key = p.lat.toFixed(3) + "," + p.lng.toFixed(3);
+  if (geoCache.has(key)) return geoCache.get(key);
+  let name = null;
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=de&lat=${p.lat}&lon=${p.lng}`, { signal: ctl.signal });
+    clearTimeout(t);
+    if (r.ok) { const j = await r.json(); const a = j.address || {};
+      const spot = a.railway || a.public_transport || a.amenity || a.road || a.neighbourhood || a.suburb || "";
+      const town = a.city || a.town || a.village || a.municipality || a.county || "";
+      name = [spot, town].filter(Boolean).join(", ") || j.name || null; }
+  } catch {}
+  name = name || fmtCoord(p);
+  geoCache.set(key, name); return name;
+}
+
+/* ---------- Spielzustand ---------- */
+const G = { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null };
+const autoTried = new Set();
+
+function boot() {
+  const c = $("#conn"); c.className = "pill " + (isLive ? "on" : "off");
+  $("#conn-t").textContent = isLive ? "Online" : "Demo – nur dieses Gerät";
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (LS.get("fahndung.gps", false)) GPS.start();
+  window.addEventListener("hashchange", route);
+  route();
+}
+function route() {
+  const code = (location.hash || "").slice(1).toUpperCase();
+  if (/^[A-Z0-9]{5}$/.test(code)) openGame(code); else { closeGame(); renderHome(); }
+}
+
+/* ---------- Startseite ---------- */
+function roleSeg(id, def) {
+  return h("div", { class: "f" }, h("span", { class: "label" }, "Deine Rolle"),
+    h("div", { class: "seg", role: "radiogroup" },
+      h("label", null, h("input", { type: "radio", name: "role", id: id + "-r", value: "runner", checked: def === "runner" }), "Gejagt"),
+      h("label", null, h("input", { type: "radio", name: "role", id: id + "-h", value: "hunter", checked: def === "hunter" }), "Jäger")));
+}
+function remember(code, name) { const r = LS.get("fahndung.recent", []).filter(x => x.code !== code); r.unshift({ code, name }); LS.set("fahndung.recent", r.slice(0, 6)); }
+
+function renderHome() {
+  const app = $("#app"); app.replaceChildren();
+  const err = h("p", { class: "err", role: "alert" });
+  const recent = LS.get("fahndung.recent", []);
+
+  const create = h("form", { onsubmit: async e => {
+    e.preventDefault(); err.textContent = "";
+    const f = new FormData(e.target);
+    const nick = String(f.get("nick")).trim(); if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
+    LS.set("fahndung.nick", nick);
+    const code = newCode();
+    const game = { name: String(f.get("name")).trim() || "Fahndung", status: "lobby", host: myId, createdAt: Date.now(),
+      durationMin: Math.round(+f.get("dur") * 60), headstartMin: +f.get("head"), intervalMin: +f.get("iv"), jokers: +f.get("jok"),
+      graceMin: 5, claim: null };
+    try {
+      await db.doc("games/" + code).set(game);
+      await db.doc(`games/${code}/players/${myId}`).set({ nick, role: f.get("role"), joinedAt: Date.now() });
+      remember(code, game.name); location.hash = code;
+    } catch (x) { console.error(x); err.textContent = "Spiel konnte nicht angelegt werden. Prüf deine Verbindung und versuch es noch einmal."; }
+  } },
+    h("h2", null, "Neue Jagd anlegen"),
+    h("div", { class: "fields" },
+      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Jagd durch Hessen", maxlength: "60" })),
+      h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "c-nick", name: "nick", value: LS.get("fahndung.nick", ""), maxlength: "24", placeholder: "z. B. Lena", required: true }))),
+    h("div", { class: "fields" },
+      h("label", { class: "f" }, "Spieldauer (Std.)", h("input", { id: "c-dur", name: "dur", type: "number", min: "0.5", max: "24", step: "0.5", value: "4" })),
+      h("label", { class: "f" }, "Vorsprung (Min.)", h("input", { id: "c-head", name: "head", type: "number", min: "0", max: "180", value: "20" })),
+      h("label", { class: "f" }, "Meldung alle (Min.)", h("input", { id: "c-iv", name: "iv", type: "number", min: "1", max: "180", value: "20" })),
+      h("label", { class: "f" }, "Joker", h("input", { id: "c-jok", name: "jok", type: "number", min: "0", max: "5", value: "1" }))),
+    roleSeg("c-role", "runner"),
+    h("div", { class: "btns" }, h("button", { class: "big", type: "submit" }, "Spiel anlegen")));
+
+  const join = h("form", { onsubmit: e => {
+    e.preventDefault(); const code = String(new FormData(e.target).get("code")).trim().toUpperCase();
+    if (!/^[A-Z0-9]{5}$/.test(code)) { err.textContent = "Ein Spielcode hat 5 Zeichen, z. B. K7QMR."; return; }
+    location.hash = code;
+  } },
+    h("h2", null, "Mitspielen"),
+    h("label", { class: "f" }, "Spielcode", h("input", { id: "j-code", name: "code", class: "code", maxlength: "5", placeholder: "K7QMR", autocomplete: "off", autocapitalize: "characters", style: "text-transform:uppercase" })),
+    h("div", { class: "btns" }, h("button", { type: "submit", class: "ghost" }, "Beitreten")),
+    recent.length ? h("div", null, h("p", { class: "label" }, "Deine letzten Spiele"),
+      h("div", { class: "recent" }, recent.map(r => h("a", { href: "#" + r.code, class: "pill" }, h("span", { class: "code" }, r.code), r.name)))) : null);
+
+  app.append(h("div", { class: "wrap", style: "gap:24px" },
+    h("section", { class: "board" },
+      h("div", { class: "cap" }, "Abfahrt · Fahndung läuft"),
+      h("div", { class: "where" }, "Ein Team flieht. Alle anderen jagen."),
+      h("div", { class: "row" },
+        h("div", null, h("div", { class: "cap" }, "Nächste Standortmeldung in"), flaps("20:00", "big")),
+        h("div", { class: "meta" }, "Nur mit Bus & Bahn · GPS meldet im Takt · Fassen = antippen"))),
+    gpsBar(),
+    h("ul", { class: "rules" },
+      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
+      h("li", null, h("b", null, "GPS-Meldung"), "Im festen Takt schickt das Handy des gejagten Teams automatisch seinen Standort an alle Jäger. Die App muss dafür offen sein."),
+      h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
+      h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
+    h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
+    err,
+    isLive ? null : h("p", { class: "banner" }, "Demo-Modus: Firebase ist noch nicht eingerichtet. Spiele existieren nur in diesem Tab. Trag die Zugangsdaten in config.js ein (siehe README).")));
+  update();
+}
+
+function gpsBar() {
+  return h("div", { class: "panel gps", id: "gps" });
+}
+function renderGps() {
+  const el = $("#gps"); if (!el) return;
+  const on = GPS.watch != null, fresh = GPS.fresh(60000);
+  const chip = h("span", { class: "chip " + (GPS.err ? "bad" : on && fresh ? "on" : "") }, h("span", { class: "dot" }),
+    GPS.err ? "GPS-Fehler" : !on ? "GPS aus" : fresh ? `GPS ±${GPS.fix.acc} m` : "Suche Signal …");
+  const txt = GPS.err ? GPS.err : !on ? "Schalte GPS ein, damit die App deinen Standort kennt." : fresh ? `Letzte Position ${Math.round((Date.now() - GPS.fix.t) / 1000)} s alt.` : "Warte auf die erste Position.";
+  el.replaceChildren(chip, h("span", { class: "note", style: "flex:1;min-width:12rem" }, txt),
+    on ? h("button", { class: "ghost", id: "gps-off", onclick: () => GPS.stop() }, "GPS aus")
+       : h("button", { id: "gps-on", onclick: () => GPS.start() }, "GPS einschalten"));
+}
+
+/* ---------- Spiel ---------- */
+function closeGame() {
+  G.unsubs.forEach(u => { try { u(); } catch {} });
+  if (G.map) { G.map.remove(); }
+  Object.assign(G, { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null });
+}
+function openGame(code) {
+  if (G.code === code) return;
+  closeGame(); G.code = code;
+  $("#app").replaceChildren(h("p", { class: "muted" }, "Lade Spiel ", h("span", { class: "code" }, code), " …"));
+  const timer = setTimeout(() => { if (!G.game && G.code === code) $("#app").replaceChildren(notFound(code, "Keine Antwort vom Server. Prüf deine Verbindung und lade die Seite neu.")); }, 12000);
+  const onErr = e => { console.error(e); clearTimeout(timer); $("#app").replaceChildren(notFound(code, "Das Spiel konnte nicht geladen werden.")); };
+  G.unsubs.push(db.doc("games/" + code).onSnapshot(s => {
+    clearTimeout(timer);
+    if (!exists(s)) { $("#app").replaceChildren(notFound(code, "Unter diesem Code gibt es kein Spiel. Tippfehler?")); G.game = null; G.built = null; return; }
+    G.game = s.data(); remember(code, G.game.name); render();
+  }, onErr));
+  G.unsubs.push(db.collection(`games/${code}/players`).onSnapshot(s => { G.players = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, onErr));
+  G.unsubs.push(db.collection(`games/${code}/events`).onSnapshot(s => {
+    const before = G.events.length;
+    G.events = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.at - b.at);
+    if (before && G.events.length > before && me()?.role === "hunter" && G.events.at(-1).type === "reveal") buzz([120, 80, 120]);
+    render();
+  }, onErr));
+}
+function notFound(code, msg) { return h("div", { class: "panel" }, h("h2", null, "Spiel ", h("span", { class: "code" }, code)), h("p", null, msg), h("div", { class: "btns" }, h("a", { href: "#", class: "pill" }, "Zur Startseite"))); }
+
+const me = () => G.players.find(p => p.id === myId);
+const nickOf = id => G.players.find(p => p.id === id)?.nick || "Jemand";
+const events = () => db.collection(`games/${G.code}/events`);
+const addEvent = e => events().add({ ...e, by: myId, at: Date.now() });
+const setEvent = (id, e) => events().doc(id).set({ ...e, by: myId, at: Date.now() });
+
+function phase(now = Date.now()) {
+  const g = G.game; if (!g?.startedAt) return null;
+  const first = g.startedAt + g.headstartMin * 60000, iv = g.intervalMin * 60000, end = g.startedAt + g.durationMin * 60000;
+  const slot = now < first ? -1 : Math.floor((now - first) / iv);
+  const slotStart = slot < 0 ? null : first + slot * iv;
+  const next = now < first ? first : first + (slot + 1) * iv;
+  const covered = k => G.events.some(e => e.id === "r" + k);
+  const jokersLeft = g.jokers - G.events.filter(e => e.type === "joker").length;
+  return { first, end, slot, slotStart, next, covered, jokersLeft, hunting: now >= first,
+    due: slot >= 0 && !covered(slot), late: slot >= 0 && !covered(slot) && now - slotStart > g.graceMin * 60000 };
+}
+const lastReveal = () => { for (let i = G.events.length - 1; i >= 0; i--) if (G.events[i].type === "reveal") return G.events[i]; return null; };
+
+function render() {
+  if (!G.game) return;
+  const p = me();
+  const key = !p ? "join" : `${G.game.status}|${p.role}`;
+  if (G.built !== key) { G.built = key; build(key); }
+  update();
+}
+
+function shareRow() {
+  const g = G.game;
+  return h("div", { class: "top" },
+    h("div", null, h("p", { class: "label" }, "Spiel"), h("h2", null, g.name)),
+    h("div", { class: "btns", style: "align-items:center" },
+      h("span", { class: "pill" }, "Code ", h("strong", { class: "code" }, G.code)),
+      h("button", { class: "ghost", id: "copy", onclick: e => share(e.currentTarget) }, "Einladen"),
+      h("a", { href: "#", class: "pill" }, "Verlassen")));
+}
+async function share(btn) {
+  const url = location.href.split("#")[0] + "#" + G.code;
+  try { if (navigator.share) { await navigator.share({ title: "Fahndung", text: `Mach mit bei „${G.game.name}“ – Code ${G.code}`, url }); return; } } catch { return; }
+  try { await navigator.clipboard.writeText(url); btn.textContent = "Link kopiert"; } catch { btn.textContent = url; }
+  setTimeout(() => btn.textContent = "Einladen", 2000);
+}
+
+function build(key) {
+  if (G.map) { G.map.remove(); G.map = null; G.layers = null; G.fitFor = null; }
+  const app = $("#app"), g = G.game;
+  if (key === "join") {
+    const err = h("p", { class: "err", role: "alert" });
+    app.replaceChildren(h("div", { class: "panel", style: "max-width:560px" },
+      h("p", { class: "label" }, "Einladung · Code ", h("span", { class: "code" }, G.code)),
+      h("h2", null, g.name),
+      h("p", { class: "muted" }, `${g.durationMin / 60} Std. · ${g.headstartMin} Min. Vorsprung · Meldung alle ${g.intervalMin} Min.` + (g.status !== "lobby" ? " · läuft bereits" : "")),
+      h("form", { onsubmit: async e => {
+        e.preventDefault(); const f = new FormData(e.target); const nick = String(f.get("nick")).trim();
+        if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
+        LS.set("fahndung.nick", nick);
+        try { await db.doc(`games/${G.code}/players/${myId}`).set({ nick, role: f.get("role"), joinedAt: Date.now() }); }
+        catch (x) { console.error(x); err.textContent = "Beitreten hat nicht geklappt. Versuch es noch einmal."; }
+      } },
+        h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "jn-nick", name: "nick", maxlength: "24", value: LS.get("fahndung.nick", ""), required: true })),
+        roleSeg("jn-role", G.players.some(x => x.role === "runner") ? "hunter" : "runner"),
+        h("div", { class: "btns" }, h("button", { type: "submit", class: "big" }, "Beitreten"), h("a", { href: "#", class: "pill" }, "Abbrechen"))),
+      err));
+    return;
+  }
+  const [status, role] = key.split("|");
+  const roster = h("div", { class: "panel" }, h("h3", null, "Mitspieler"), h("ul", { class: "roster", id: "roster" }));
+  const feedPanel = h("div", { class: "panel" }, h("h3", null, "Protokoll"), h("ul", { class: "feed", id: "feed", "aria-live": "polite" }), chatForm(role));
+  const side = (...k) => h("div", { style: "display:flex;flex-direction:column;gap:20px;min-width:0" }, ...k);
+
+  if (status === "lobby") {
+    const isHost = g.host === myId;
+    app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
+      h("section", { class: "board" }, h("div", { class: "cap" }, "Aufstellung"),
+        h("div", { class: "where" }, "Warten auf Abfahrt"),
+        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} Min. · ${g.jokers} Joker`)),
+      gpsBar(),
+      h("div", { class: "grid" },
+        h("div", { class: "panel" },
+          h("h3", null, "Startklar?"),
+          h("p", null, "Tippe auf „Einladen“ und schick den Link an alle Mitspieler. Alle sollten jetzt GPS einschalten und den Zugriff erlauben."),
+          role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
+          h("p", { class: "note", id: "lobby-hint" }),
+          isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
+        side(roster, feedPanel))));
+    return;
+  }
+
+  if (status === "caught" || status === "escaped") {
+    const caught = status === "caught";
+    const reveals = G.events.filter(e => e.type === "reveal");
+    app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
+      h("div", { class: "panel" },
+        h("p", { class: "label" }, "Ergebnis"),
+        h("p", { class: "result " + (caught ? "h" : "r") }, caught ? "Gefasst!" : "Entkommen!"),
+        h("p", null, caught ? `${nickOf(g.caughtBy)} hat das gejagte Team um ${clock(g.caughtAt)} Uhr gestellt.` : "Die Zeit ist abgelaufen. Das gejagte Team gewinnt."),
+        h("div", { class: "stats" },
+          h("div", null, h("span", { class: "label" }, "Flucht dauerte"), h("span", { class: "v" }, dur((caught ? g.caughtAt : g.startedAt + g.durationMin * 60000) - g.startedAt))),
+          h("div", null, h("span", { class: "label" }, "Meldungen"), h("span", { class: "v" }, reveals.length)),
+          h("div", null, h("span", { class: "label" }, "Strecke (Luftlinie)"), h("span", { class: "v" }, fmtKm(routeKm(reveals)))))),
+      h("div", { id: "map", class: "map" }),
+      h("div", { class: "grid" }, feedPanel, roster)));
+    initMap(true);
+    return;
+  }
+
+  // läuft
+  app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
+    h("section", { class: "board", id: "board" }),
+    h("div", { id: "claim" }),
+    gpsBar(),
+    h("div", { id: "map", class: "map" }),
+    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster))));
+  initMap(false);
+}
+function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != null); for (let i = 1; i < pts.length; i++) d += km(pts[i - 1], pts[i]); return d; }
+
+/* ---------- Karte ---------- */
+function initMap(trail) {
+  const el = $("#map"); if (!el) return;
+  if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
+  G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(G.map);
+  G.layers = L.layerGroup().addTo(G.map); mapSig = "";
+  G.trail = trail;
+  setTimeout(() => G.map?.invalidateSize(), 50);
+}
+const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] });
+let mapSig = "";
+function drawMap(role) {
+  if (!G.map || !G.layers) return;
+  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => p.pos?.t || 0).join();
+  if (sig === mapSig) return; mapSig = sig;
+  G.layers.clearLayers();
+  const pts = [];
+  const reveals = G.events.filter(e => e.type === "reveal" && e.lat != null);
+  // Spur der Meldungen
+  if (reveals.length > 1) L.polyline(reveals.map(r => [r.lat, r.lng]), { color: getComputedStyle(document.body).getPropertyValue("--runner").trim() || "#1659c7", weight: 3, dashArray: "6 6", opacity: .8 }).addTo(G.layers);
+  reveals.forEach((r, i) => {
+    const isLast = i === reveals.length - 1;
+    if (isLast && r.acc) L.circle([r.lat, r.lng], { radius: Math.max(r.acc, 30), color: "#c42b2b", weight: 1, fillOpacity: .12 }).addTo(G.layers);
+    L.marker([r.lat, r.lng], { icon: pin(isLast ? "h" : "r"), opacity: isLast ? 1 : .55 })
+      .bindTooltip(`${clock(r.at)} · ${r.place || fmtCoord(r)}`).addTo(G.layers);
+    if (isLast) pts.push([r.lat, r.lng]);
+  });
+  // eigene Position
+  if (GPS.fresh()) { L.marker([GPS.fix.lat, GPS.fix.lng], { icon: pin("me"), zIndexOffset: 1000 }).bindTooltip("Du").addTo(G.layers); pts.push([GPS.fix.lat, GPS.fix.lng]); }
+  // andere Jäger (nur für Jäger)
+  if (role === "hunter") for (const p of G.players) {
+    if (p.id === myId || p.role !== "hunter" || !p.pos || Date.now() - p.pos.t > 10 * 60000) continue;
+    L.marker([p.pos.lat, p.pos.lng], { icon: pin("r") }).bindTooltip(`${p.nick} · ${ago(p.pos.t)}`).addTo(G.layers);
+  }
+  // Ausschnitt nur anpassen, wenn eine neue Meldung kam
+  const last = reveals.at(-1);
+  const fitKey = (last?.id || "none") + (pts.length);
+  if (G.fitFor !== fitKey && pts.length) {
+    G.fitFor = fitKey;
+    if (pts.length === 1) G.map.setView(pts[0], 14); else G.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
+  }
+}
+
+/* ---------- Panels ---------- */
+function runnerPanel() {
+  const err = h("p", { class: "err", role: "alert" });
+  const mode = LS.get("fahndung.mode", MODES[0]);
+  return h("div", { class: "panel runner" },
+    h("h3", null, "Ihr seid gejagt"),
+    h("p", { id: "r-hint", class: "note" }),
+    h("label", { class: "f" }, "Womit seid ihr gerade unterwegs?",
+      h("select", { id: "r-mode", onchange: e => LS.set("fahndung.mode", e.target.value) }, MODES.map(m => h("option", { selected: m === mode }, m)))),
+    h("p", { class: "note" }, "Wird bei jeder automatischen Meldung mitgeschickt. Halte es aktuell."),
+    h("form", { onsubmit: async e => {
+      e.preventDefault(); err.textContent = "";
+      const f = new FormData(e.target), ph = phase();
+      const typed = String(f.get("place")).trim();
+      const fix = GPS.fresh() ? { ...GPS.fix } : null;
+      if (!fix && !typed) { err.textContent = "Kein GPS-Signal. Gib den Ort von Hand ein."; return; }
+      const btn = e.submitter; if (btn) btn.disabled = true;
+      try {
+        const place = typed || await placeName(fix);
+        const ev = { type: "reveal", place, mode: $("#r-mode").value, dir: String(f.get("dir")).trim(), note: String(f.get("note")).trim(), auto: false,
+          ...(fix ? { lat: fix.lat, lng: fix.lng, acc: fix.acc } : {}) };
+        if (ph.due) await setEvent("r" + ph.slot, { ...ev, slot: ph.slot }); else await addEvent({ ...ev, slot: null });
+        e.target.reset();
+      } catch (x) { console.error(x); err.textContent = "Meldung nicht gesendet. Prüf dein Netz und tipp nochmal."; }
+      finally { if (btn) btn.disabled = false; }
+    } },
+      h("h3", null, "Von Hand melden"),
+      h("div", { class: "fields" },
+        h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Fulda Hbf" })),
+        h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Kassel" }))),
+      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. ICE 578" })),
+      h("div", { class: "btns" },
+        h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
+        h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"))),
+    err);
+}
+let jokerArmed = false;
+async function useJoker(e) {
+  const ph = phase(); if (!ph || ph.jokersLeft <= 0) return;
+  const btn = e.currentTarget;
+  if (!jokerArmed) { jokerArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { jokerArmed = false; update(); }, 4000); return; }
+  jokerArmed = false; btn.disabled = true;
+  const slot = ph.due ? ph.slot : ph.slot + 1;
+  try { await setEvent("r" + slot, { type: "joker", slot }); } catch (x) { console.error(x); }
+  update();
+}
+
+function hunterPanel() {
+  const err = h("p", { class: "err", role: "alert" });
+  let armed = false;
+  return h("div", { class: "panel hunter" },
+    h("h3", null, "Ihr jagt"),
+    h("p", { id: "h-hint", class: "note" }),
+    h("label", { class: "check" }, h("input", { type: "checkbox", id: "h-share", checked: LS.get("fahndung.shareHunters", true),
+      onchange: e => { LS.set("fahndung.shareHunters", e.target.checked); GPS.lastShare = 0; if (!e.target.checked) db.doc(`games/${G.code}/players/${myId}`).update({ pos: null }).catch(() => {}); } }),
+      "Meine Position mit den anderen Jägern teilen"),
+    h("div", { class: "btns" },
+      h("button", { class: "hunt big", id: "h-catch", onclick: async e => {
+        const btn = e.currentTarget; err.textContent = "";
+        if (G.game.claim) return;
+        if (!armed) { armed = true; btn.textContent = "Wirklich? Nochmal tippen"; setTimeout(() => { armed = false; btn.textContent = "Gefasst!"; }, 4000); return; }
+        armed = false; btn.disabled = true;
+        try { await db.doc("games/" + G.code).update({ claim: { by: myId, at: Date.now() } }); await addEvent({ type: "claim" }); }
+        catch (x) { console.error(x); err.textContent = "Konnte nicht gemeldet werden. Nochmal versuchen."; }
+        btn.textContent = "Gefasst!"; update();
+      } }, "Gefasst!")),
+    h("p", { class: "note" }, "Erst drücken, wenn ihr das gejagte Team berührt habt. Es muss den Zugriff bestätigen."),
+    err);
+}
+
+function chatForm(role) {
+  return h("form", { onsubmit: async e => {
+    e.preventDefault(); const inp = e.target.elements.msg; const text = inp.value.trim(); if (!text) return;
+    inp.value = ""; try { await addEvent({ type: "msg", team: role, text }); } catch { inp.value = text; }
+  } },
+    h("label", { class: "f" }, role === "runner" ? "Teamfunk (nur euer Team)" : "Jägerfunk (nur Jäger)",
+      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Umstieg in Erfurt?" : "z. B. Ich nehme den RE nach Gießen" }),
+        h("button", { type: "submit", class: "ghost" }, "Senden"))));
+}
+
+async function startGame(e) {
+  const btn = e.currentTarget; btn.disabled = true;
+  try { await db.doc("games/" + G.code).update({ status: "running", startedAt: Date.now() }); await addEvent({ type: "start" }); }
+  catch (x) { console.error(x); btn.disabled = false; }
+}
+
+/* ---------- GPS-Ereignisse ---------- */
+function onFix() {
+  const p = me();
+  if (G.game?.status === "running" && p?.role === "hunter" && LS.get("fahndung.shareHunters", true) && Date.now() - GPS.lastShare > 30000) {
+    GPS.lastShare = Date.now();
+    db.doc(`games/${G.code}/players/${myId}`).update({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+  }
+  update();
+}
+async function maybeAutoReveal(ph) {
+  if (!ph?.due || !GPS.fresh() || autoTried.has(ph.slot)) return;
+  const k = ph.slot; autoTried.add(k);
+  const fix = { ...GPS.fix };
+  try {
+    const place = await placeName(fix);
+    if (phase()?.covered(k)) return;
+    await setEvent("r" + k, { type: "reveal", slot: k, place, lat: fix.lat, lng: fix.lng, acc: fix.acc, mode: $("#r-mode")?.value || LS.get("fahndung.mode", ""), dir: "", note: "", auto: true });
+    buzz(200);
+  } catch (x) { console.error(x); autoTried.delete(k); }
+}
+
+/* ---------- Live-Aktualisierung ---------- */
+function update() {
+  renderGps();
+  const g = G.game, p = me(); if (!g || !p) return;
+  const role = p.role;
+  const roster = $("#roster");
+  if (roster) roster.replaceChildren(...[...G.players].sort((a, b) => (a.role > b.role ? -1 : 1)).map(x =>
+    h("li", null, h("span", { class: "tag " + x.role }, x.role === "runner" ? "Gejagt" : "Jäger"), x.nick,
+      x.id === myId ? h("span", { class: "you" }, "(du)") : null, x.id === g.host ? h("span", { class: "you" }, "· Spielleitung") : null)));
+  const lh = $("#lobby-hint");
+  if (lh) { const r = G.players.filter(x => x.role === "runner").length, hu = G.players.length - r;
+    lh.textContent = !r ? "Noch niemand ist gejagt. Mindestens eine Person braucht die Rolle „Gejagt“." : !hu ? "Noch keine Jäger dabei." : `${r} gejagt, ${hu} Jäger. Bereit.`;
+    const sb = $("#start"); if (sb) sb.disabled = !r || !hu; }
+  renderFeed(role);
+  if (g.status !== "running") { drawMap(role); return; }
+  const ph = phase(), now = Date.now();
+  if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
+  if (role === "runner") maybeAutoReveal(ph);
+
+  const board = $("#board");
+  if (board) {
+    const last = lastReveal();
+    const kids = [h("div", { class: "row" },
+      h("div", null, h("div", { class: "cap" }, ph.hunting ? "Nächste Meldung in" : "Vorsprung endet in"), flaps(dur(ph.next - now), "big")),
+      h("div", null, h("div", { class: "cap" }, "Spielende in"), flaps(dur(ph.end - now), "mid")))];
+    if (last) {
+      const meta = [last.mode, last.dir, last.note, last.acc ? `±${last.acc} m` : null, last.auto ? "GPS automatisch" : "von Hand"].filter(Boolean).join(" · ");
+      const dist = role === "hunter" && last.lat != null && GPS.fresh() ? km(GPS.fix, last) : null;
+      kids.push(h("div", null,
+        h("div", { class: "cap" }, `Zuletzt gesehen · ${clock(last.at)} Uhr · ${ago(last.at)}`),
+        h("div", { class: "where" }, last.place || fmtCoord(last)),
+        dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
+        h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
+    } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - g.graceMin * 60000)}`));
+    else if (ph.due) kids.push(h("div", { class: "alert" }, role === "runner" ? (GPS.fresh() ? "Sende Standort …" : "Meldung fällig – GPS einschalten oder von Hand melden!") : "Meldung fällig – gleich wissen wir mehr."));
+    board.replaceChildren(...kids);
+  }
+  const claimBox = $("#claim");
+  if (claimBox) {
+    const c = g.claim;
+    if (!c) claimBox.replaceChildren();
+    else if (role === "runner") { if (!claimBox.dataset.shown) buzz([300, 100, 300]); claimBox.dataset.shown = "1";
+      claimBox.replaceChildren(h("div", { class: "panel hunter" },
+        h("h3", null, `${nickOf(c.by)} meldet: Gefasst!`), h("p", null, "Stimmt das? Hat euch jemand berührt?"),
+        h("div", { class: "btns" }, h("button", { class: "hunt", onclick: confirmCatch }, "Ja, wir sind gefasst"), h("button", { class: "ghost", onclick: rejectCatch }, "Nein, stimmt nicht")))); }
+    else claimBox.replaceChildren(h("p", { class: "banner" }, `${nickOf(c.by)} hat „Gefasst!“ gemeldet. Warte auf Bestätigung des gejagten Teams …`));
+    if (!c) delete claimBox.dataset.shown;
+  }
+  const rh = $("#r-hint");
+  if (rh) {
+    const gpsNote = GPS.watch == null ? " GPS ist aus – schalte es ein, dann meldet die App automatisch." : "";
+    rh.textContent = (!ph.hunting ? `Euer Vorsprung läuft. Die erste Meldung geht um ${clock(ph.first)} Uhr automatisch raus.`
+      : ph.due ? `Meldung fällig seit ${clock(ph.slotStart)} Uhr.`
+      : `Meldung für diesen Takt ist raus. Nächste automatisch um ${clock(ph.next)} Uhr.`) + gpsNote;
+    const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0; }
+  }
+  const hh = $("#h-hint");
+  if (hh) { hh.textContent = ph.hunting ? `Die Jagd läuft. Nächste Meldung um ${clock(ph.next)} Uhr.` : `Ihr dürft um ${clock(ph.first)} Uhr losfahren.`;
+    const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting; }
+  drawMap(role);
+}
+let ending = false;
+async function endGame() { if (ending) return; ending = true; try { await db.doc("games/" + G.code).update({ status: "escaped", endedAt: Date.now() }); await addEvent({ type: "escaped" }); } catch { ending = false; } }
+async function confirmCatch(e) { const btn = e.currentTarget; btn.disabled = true; const c = G.game.claim;
+  try { await db.doc("games/" + G.code).update({ status: "caught", caughtBy: c.by, caughtAt: c.at, claim: null }); await addEvent({ type: "caught", target: c.by }); } catch { btn.disabled = false; } }
+async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true;
+  try { await db.doc("games/" + G.code).update({ claim: null }); await addEvent({ type: "rejected" }); } catch { btn.disabled = false; } }
+
+let feedSig = "";
+function renderFeed(role) {
+  const feed = $("#feed"); if (!feed) return;
+  const vis = G.events.filter(e => e.type !== "msg" || e.team === role);
+  const sig = role + vis.map(e => e.id + e.at).join() + G.players.length;
+  if (sig === feedSig && feed.childElementCount) return; feedSig = sig;
+  const line = e => {
+    const who = nickOf(e.by);
+    switch (e.type) {
+      case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
+      case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note].filter(Boolean).join(" · ")];
+      case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
+      case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
+      case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
+      case "caught": return ["caught", "Gefasst", `${nickOf(e.target)} hat das Team gestellt.`];
+      case "escaped": return ["reveal", "Entkommen", "Zeit abgelaufen. Flucht geglückt."];
+      case "msg": return ["", who, e.text];
+      default: return ["sys", String(e.type), ""];
+    }
+  };
+  const items = vis.slice().reverse().map(e => { const [cls, k, txt] = line(e);
+    return h("li", { class: cls }, h("time", null, clock(e.at)), h("div", { class: "body" }, h("span", { class: "k" }, k), " ", txt)); });
+  feed.replaceChildren(...(items.length ? items : [h("li", { class: "sys" }, h("time", null, "–"), h("div", { class: "body muted" }, "Noch nichts passiert."))]));
+}
+
+setInterval(() => { if (G.game?.status === "running" || GPS.watch != null) update(); }, 1000);
+boot();
