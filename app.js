@@ -196,7 +196,7 @@ function renderHome() {
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Grenzgänger"), "Einmal pro Spiel darf das gejagte Team 10 Minuten außerhalb des Spielfelds sein, ohne dass die Jäger es live sehen. Die Jäger erfahren nicht, wann er gezogen wird."),
-      h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
+      h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Im Protokoll der Jäger taucht er nicht auf."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
     err,
@@ -779,7 +779,7 @@ async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true
 let feedSig = "";
 function renderFeed(role) {
   const feed = $("#feed"); if (!feed) return;
-  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role) && (e.type !== "border" || role === "runner"));
+  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role) && ((e.type !== "border" && e.type !== "joker") || role === "runner"));
   const sig = role + vis.map(e => e.id + e.at).join() + G.players.length;
   if (sig === feedSig && feed.childElementCount) return; feedSig = sig;
   const line = e => {
@@ -791,7 +791,7 @@ function renderFeed(role) {
       case "in": return e.masked && role === "runner" ? ["sys", "Live aus", "Grenzgänger: Live-Standort aus. Die Jäger sehen „Zurück im Feld“."]
         : ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
       case "border": return ["sys", "Grenzgänger", `${who} hat den Grenzgänger gezogen: 10 Min. kein Live-Standort außerhalb des Spielfelds (bis ${clock(e.at + BORDER_MS)} Uhr). Die Jäger sehen das nicht.`];
-      case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
+      case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus. Die Jäger sehen das nicht im Protokoll.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
       case "caught": return ["caught", "Gefasst", `${nickOf(e.target)} hat das Team gestellt.`];
