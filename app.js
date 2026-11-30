@@ -423,7 +423,8 @@ function build(key) {
           role === "runner" && NATIVE ? h("p", { class: "note" }, "Die App sendet euren Standort auch im Hintergrund und bei gesperrtem Bildschirm. Schließt sie nicht komplett (nicht aus der App-Übersicht wegwischen) und lasst GPS an.") : role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
           h("p", { class: "note", id: "lobby-hint" }),
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
-        side(roster, feedPanel))));
+        side(roster, feedPanel)),
+      rulesPanel(role, true)));
     initMap(false);
     return;
   }
@@ -452,8 +453,40 @@ function build(key) {
     h("div", { id: "claim" }),
     gpsBar(),
     h("div", { id: "map", class: "map" }),
-    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster))));
+    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster)),
+    rulesPanel(role, false)));
   initMap(false);
+}
+/* ---------- Regeln & Joker (im Spiel, für beide Rollen) ---------- */
+function rulesPanel(role, open) {
+  const g = G.game, minIv = Math.min(MIN_IV, g.intervalMin), grace = g.graceMin || 5;
+  const li = (title, ...txt) => h("li", null, h("b", null, title), ...txt);
+  const sec = (title, ...items) => [h("h4", { class: "rules-h" }, title), h("ul", { class: "rules" }, ...items)];
+  const runnerJ = sec(role === "runner" ? "Eure Joker (Gejagte)" : "Joker der Gejagten",
+    li(`Funkstille · ${g.jokers}×`, "Knopf „Joker ziehen“: Die nächste fällige GPS-Meldung fällt aus. Zieht ihr ihn, während eine Meldung fällig ist, fällt genau diese aus."),
+    li("Grenzgänger · 1×", "10 Minuten lang dürft ihr außerhalb des Spielfelds sein, ohne dass die Jäger euch live sehen. Wart ihr schon live sichtbar, endet der Live-Ping sofort – die Jäger sehen „Zurück im Feld“. Seid ihr nach 10 Minuten noch draußen, startet der Live-Ping wieder. Die normalen Takt-Meldungen laufen weiter."),
+    li("Radar · 1×", "Ihr seht einmalig die Standorte aller Jäger, 10 Minuten lang auf eurer Karte, mit Abstand und Richtung. Die Jäger-Apps schicken in den ersten 2 Minuten ihren aktuellen Standort nach; ist eine Jäger-App zu, seht ihr den zuletzt geteilten Standort mit Uhrzeit."));
+  const hunterJ = sec(role === "hunter" ? "Eure Joker (Jäger)" : "Joker der Jäger",
+    li("Sofortortung · 1×", "Das Handy der Gejagten schickt sofort eine Extra-Meldung. Sie zählt nicht als Takt-Meldung. Ist die App der Gejagten gerade zu, wird sie bis 15 Minuten danach nachgeholt."),
+    li("Live-Blick · 3 Min. · 1×", "3 Minuten lang seht ihr den Standort der Gejagten live auf der Karte (Update etwa alle 10 Sekunden), mit Abstand und Link zu Maps."),
+    li("Heiß-Kalt · 5 Min. · 1×", "5 Minuten lang seht ihr nur, wie weit die Gejagten von euch weg sind – ohne Richtung und ohne Karte – und ob es wärmer 🔥 oder kälter ❄ wird. Dafür muss euer GPS an sein."));
+  return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
+    h("summary", null, h("h3", null, "Regeln & Joker")),
+    ...sec("Ablauf",
+      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds (rote Linie auf der Karte), nur mit Bus, Bahn oder zu Fuß.`),
+      li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
+      li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
+      li("Überfällig", `Kommt eine fällige Meldung nicht innerhalb von ${grace} Min. (bei kurzem Takt höchstens nach dem halben Takt), sehen alle „Meldung überfällig“. Die Meldung wird nachgeholt, sobald die App der Gejagten wieder offen ist und GPS hat.`),
+      li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen."),
+      li("Jäger untereinander", "Jäger sehen sich gegenseitig auf der Karte, wenn „Meine Position mit den anderen Jägern teilen“ an ist. Die Gejagten sehen die Jäger nur mit dem Radar-Joker."),
+      li("Zugriff", "Wer die Gejagten berührt, drückt „Gefasst!“. Die Gejagten bestätigen in ihrer App – oder bestreiten, dann geht die Jagd weiter."),
+      li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten."),
+      li("App offen lassen", NATIVE ? "Die App sendet auch im Hintergrund. Nicht komplett schließen (nicht wegwischen) und GPS anlassen." : "Im Browser gibt es kein GPS im Hintergrund: Lasst die App offen und das Display an, vor allem bei den Gejagten.")),
+    ...sec("Joker allgemein",
+      li("Ziehen", "Zweimal auf den Joker-Knopf tippen. Jeder Joker gilt für das ganze Team, nicht pro Person."),
+      li("Geheim", "Das andere Team sieht im Protokoll nur „Joker gezogen.“ – nicht welcher, nicht von wem und nicht wie lange."),
+      li("Einer auf einmal", "Pro Team läuft immer nur ein Joker. Der nächste geht erst, wenn der laufende vorbei ist. Jäger-Joker gehen erst nach dem Vorsprung.")),
+    ...(role === "hunter" ? [...hunterJ, ...runnerJ] : [...runnerJ, ...hunterJ]));
 }
 function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != null); for (let i = 1; i < pts.length; i++) d += km(pts[i - 1], pts[i]); return d; }
 

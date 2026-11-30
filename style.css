@@ -140,3 +140,12 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .board .live-box{display:grid;gap:4px}
 .board .dist{color:var(--flap-ink)}
 .maptoggle{font:600 .85rem var(--f-body);padding:7px 12px;border-radius:4px;border:2px solid rgba(0,0,0,.25);background:#fff;color:#15181a;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+
+/* Regeln im Spiel */
+.rules-panel summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}
+.rules-panel summary::-webkit-details-marker{display:none}
+.rules-panel summary::before{content:"▸";font-size:1.1rem;transition:transform .15s}
+.rules-panel[open] summary::before{transform:rotate(90deg)}
+.rules-panel summary h3{margin:0}
+.rules-h{margin:22px 0 0;padding-top:12px;border-top:1px solid var(--line);font-family:var(--f-mono);font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.rules-panel .rules b{font-size:1rem}
