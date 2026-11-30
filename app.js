@@ -69,6 +69,45 @@ const exists = s => typeof s.exists === "function" ? s.exists() : s.exists;
 let myId = LS.get("fahndung.pid", null);
 if (!myId) { myId = rid(); LS.set("fahndung.pid", myId); }
 
+/* ---------- Native App (Capacitor) ----------
+   In der installierten Android-/iOS-App läuft GPS über ein Plugin auch im Hintergrund und bei
+   gesperrtem Bildschirm. Wichtige Schreibvorgänge (Meldungen, Live-Ping, Radar, Jägerpositionen)
+   gehen dort über die Firestore-REST-API mit nativem HTTP, weil Android Netzwerkanfragen aus der
+   WebView nach einigen Minuten im Hintergrund drosselt. */
+const CAP = window.Capacitor;
+const NATIVE = !!CAP?.isNativePlatform?.();
+const BG = NATIVE ? CAP.registerPlugin("BackgroundGeolocation") : null;
+const NHTTP = NATIVE ? CAP.Plugins?.CapacitorHttp : null;
+const restOK = () => !!(NHTTP && isLive && cfg.apiKey && cfg.projectId);
+function fsVal(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (typeof v === "string") return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(fsVal) } };
+  return { mapValue: { fields: fsFields(v) } };
+}
+function fsFields(o) { const f = {}; for (const [k, v] of Object.entries(o)) if (v !== undefined) f[k] = fsVal(v); return f; }
+async function restWrite(path, data, mask) { // mask = Feldnamen → nur diese Felder ändern (wie update), sonst ganz ersetzen (wie set)
+  const q = [`key=${encodeURIComponent(cfg.apiKey)}`, ...(mask ? mask.map(m => `updateMask.fieldPaths=${encodeURIComponent(m)}`).concat("currentDocument.exists=true") : [])];
+  const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${path}?${q.join("&")}`;
+  const r = await NHTTP.request({ url, method: "PATCH", headers: { "Content-Type": "application/json" }, data: { fields: fsFields(data) } });
+  if (r.status < 200 || r.status >= 300) throw new Error(`Firestore REST ${r.status}: ${JSON.stringify(r.data).slice(0, 200)}`);
+}
+// Schreibt ein Ereignis; in der App nativ + sofort lokal sichtbar (auch wenn der Listener im Hintergrund schläft).
+async function writeEvent(id, e) {
+  if (!restOK()) return id ? db.collection(`games/${G.code}/events`).doc(id).set(e) : db.collection(`games/${G.code}/events`).add(e);
+  id = id || rid(20);
+  await restWrite(`games/${G.code}/events/${id}`, e);
+  if (!G.events.some(x => x.id === id)) { G.events = [...G.events, { id, ...e }].sort((a, b) => a.at - b.at); }
+  else G.events = G.events.map(x => x.id === id ? { id, ...e } : x);
+}
+// Ändert Felder im eigenen Spielerdokument (pos, live).
+async function updateMe(fields) {
+  if (restOK()) { await restWrite(`games/${G.code}/players/${myId}`, fields, Object.keys(fields)); G.players = G.players.map(p => p.id === myId ? { ...p, ...fields } : p); }
+  else await db.doc(`games/${G.code}/players/${myId}`).update(fields);
+}
+
 /* ---------- GPS ---------- */
 const GPS = {
   watch: null, fix: null, err: null, lastShare: 0,
@@ -77,6 +116,7 @@ const GPS = {
     if (!this.supported) { this.err = "Dieser Browser kann keinen Standort liefern."; update(); return; }
     if (this.watch != null) return;
     this.err = null;
+    if (BG) return this.startNative();
     this.watch = navigator.geolocation.watchPosition(p => {
       this.fix = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), speed: p.coords.speed, t: Date.now() };
       this.err = null; LS.set("fahndung.gps", true); onFix();
@@ -89,7 +129,30 @@ const GPS = {
     keepAwake();
     update();
   },
-  stop() { if (this.watch != null) navigator.geolocation.clearWatch(this.watch); this.watch = null; LS.set("fahndung.gps", false); update(); },
+  startNative() {
+    this.watch = "pending";
+    CAP.Plugins?.LocalNotifications?.requestPermissions?.().catch(() => {}); // Android 13+: Hinweis „Standort aktiv“
+    BG.addWatcher({
+      backgroundTitle: "Fahndung läuft",
+      backgroundMessage: "Dein Standort wird im Spiel geteilt – auch bei gesperrtem Bildschirm.",
+      requestPermissions: true, stale: false, distanceFilter: 0
+    }, (loc, e) => {
+      if (e) {
+        this.err = e.code === "NOT_AUTHORIZED" ? "Standortzugriff abgelehnt. Tipp hier, um die Einstellungen zu öffnen, und erlaube „Standort“ (iPhone: „Immer“)." : "Standort gerade nicht verfügbar.";
+        if (e.code === "NOT_AUTHORIZED") { this.denied = true; this.stop(); }
+        update(); return;
+      }
+      if (!loc) return;
+      this.fix = { lat: loc.latitude, lng: loc.longitude, acc: Math.round(loc.accuracy), speed: loc.speed, t: Date.now() };
+      this.err = null; this.denied = false; LS.set("fahndung.gps", true); onFix();
+    }).then(id => { if (this.watch === "pending") this.watch = id; else BG.removeWatcher({ id }); })
+      .catch(x => { console.error(x); this.watch = null; this.err = "GPS konnte nicht gestartet werden."; update(); });
+    keepAwake(); update();
+  },
+  stop() {
+    if (this.watch != null) { if (BG) { if (this.watch !== "pending") BG.removeWatcher({ id: this.watch }).catch(() => {}); } else navigator.geolocation.clearWatch(this.watch); }
+    this.watch = null; if (!this.denied) LS.set("fahndung.gps", false); update();
+  },
   fresh(maxAge = 120000) { return !!this.fix && Date.now() - this.fix.t < maxAge; }
 };
 let wake = null;
@@ -216,6 +279,7 @@ function renderGps() {
   const txt = GPS.err ? GPS.err : !on ? "Schalte GPS ein, damit die App deinen Standort kennt." : fresh ? `Letzte Position ${Math.round((Date.now() - GPS.fix.t) / 1000)} s alt.` : "Warte auf die erste Position.";
   el.replaceChildren(chip, h("span", { class: "note", style: "flex:1;min-width:12rem" }, txt),
     on ? h("button", { class: "ghost", id: "gps-off", onclick: () => GPS.stop() }, "GPS aus")
+       : GPS.denied && BG ? h("button", { id: "gps-settings", onclick: () => BG.openSettings() }, "Einstellungen öffnen")
        : h("button", { id: "gps-on", onclick: () => GPS.start() }, "GPS einschalten"));
 }
 
@@ -249,8 +313,8 @@ function notFound(code, msg) { return h("div", { class: "panel" }, h("h2", null,
 const me = () => G.players.find(p => p.id === myId);
 const nickOf = id => G.players.find(p => p.id === id)?.nick || "Jemand";
 const events = () => db.collection(`games/${G.code}/events`);
-const addEvent = e => events().add({ ...e, by: myId, at: Date.now() });
-const setEvent = (id, e) => events().doc(id).set({ ...e, by: myId, at: Date.now() });
+const addEvent = e => writeEvent(null, { ...e, by: myId, at: Date.now() });
+const setEvent = (id, e) => writeEvent(id, { ...e, by: myId, at: Date.now() });
 
 /* Meldetakt: startet bei intervalMin (z. B. 20) und wird kürzer, bis MIN_IV (3 Min.).
    Es gilt jeweils der kürzere von zwei Takten:
@@ -354,7 +418,7 @@ function build(key) {
         h("div", { class: "panel" },
           h("h3", null, "Startklar?"),
           h("p", null, "Tippe auf „Einladen“ und schick den Link an alle Mitspieler. Alle sollten jetzt GPS einschalten und den Zugriff erlauben."),
-          role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
+          role === "runner" && NATIVE ? h("p", { class: "note" }, "Die App sendet euren Standort auch im Hintergrund und bei gesperrtem Bildschirm. Schließt sie nicht komplett (nicht aus der App-Übersicht wegwischen) und lasst GPS an.") : role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
           h("p", { class: "note", id: "lobby-hint" }),
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
         side(roster, feedPanel))));
@@ -627,7 +691,7 @@ function onFix() {
   const p = me();
   if (G.game?.status === "running" && p?.role === "hunter" && LS.get("fahndung.shareHunters", true) && Date.now() - GPS.lastShare > 30000) {
     GPS.lastShare = Date.now();
-    db.doc(`games/${G.code}/players/${myId}`).update({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+    updateMe({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
   }
   update();
 }
@@ -652,20 +716,21 @@ const LIVE_EVERY = 10000, LIVE_STALE = 60000;
 const BORDER_MS = 10 * 60000;
 const borderPass = () => G.events.find(e => e.type === "border") || null;
 const borderLeft = (now = Date.now()) => { const b = borderPass(); return b ? Math.max(0, b.at + BORDER_MS - now) : 0; };
-const liveState = { busy: false, lastSent: 0 };
+const liveState = { busy: false, lastSent: 0, on: null }; // on: lokal bekannter Zustand (Listener kann im Hintergrund hinterherhinken)
 function isOut(fix) { return FIELD.loaded && !inField(fix) && kmToEdge(fix) * 1000 > Math.min(fix.acc || 0, 50); }
 async function liveTick() {
   const p = me();
   if (!FIELD.loaded || G.game?.status !== "running" || p?.role !== "runner" || !GPS.fresh(30000) || liveState.busy) return;
-  const fix = GPS.fix, out = isOut(fix), on = !!p.live, now = Date.now();
-  const ref = db.doc(`games/${G.code}/players/${myId}`);
+  const fix = GPS.fix, out = isOut(fix), on = liveState.on ?? !!p.live, now = Date.now();
+  const ref = { update: async f => { await updateMe(f); liveState.on = !!f.live; } };
   liveState.busy = true;
   try {
     // Die Jäger sollen den Joker nicht bemerken: für sie sieht das Ende des Live-Pings aus wie „Zurück im Feld“.
     if (borderLeft(now) > 0) { if (on) { await ref.update({ live: null }); await addEvent({ type: "in", masked: true }); liveState.lastSent = 0; } }
     else if (out && (!on || now - liveState.lastSent >= LIVE_EVERY)) {
       liveState.lastSent = now;
-      await ref.update({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since: p.live?.since || now } });
+      await ref.update({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since: (on && (p.live?.since || liveState.since)) || now } });
+      if (!on) liveState.since = now;
       if (!on) { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
     } else if (!out && on && inField(fix)) {
       await ref.update({ live: null });
