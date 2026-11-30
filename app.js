@@ -196,6 +196,7 @@ function renderHome() {
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Grenzgänger"), "Einmal pro Spiel darf das gejagte Team 10 Minuten außerhalb des Spielfelds sein, ohne dass die Jäger es live sehen. Die Jäger sehen nur „Joker gezogen“, nicht welcher."),
+      h("li", null, h("b", null, "Radar"), "Einmal pro Spiel sieht das gejagte Team die Standorte aller Jäger – ein einziger Ping, 10 Minuten lang auf der Karte. Die Jäger sehen nur „Joker gezogen“."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen nur „Joker gezogen“, ohne weitere Infos."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -487,7 +488,7 @@ const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></d
 let mapSig = "";
 function drawMap(role) {
   if (!G.map || !G.layers) return;
-  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0)).join();
+  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0)).join() + (radarLeft() > 0 ? "R" : "");
   if (sig === mapSig) return; mapSig = sig;
   G.layers.clearLayers();
   const pts = [];
@@ -503,6 +504,12 @@ function drawMap(role) {
   });
   // eigene Position
   if (GPS.fresh()) { L.marker([GPS.fix.lat, GPS.fix.lng], { icon: pin("me"), zIndexOffset: 1000 }).bindTooltip("Du").addTo(G.layers); pts.push([GPS.fix.lat, GPS.fix.lng]); }
+  // Radar-Joker: einmaliges Bild der Jäger (nur für die Gejagten)
+  if (role === "runner" && radarLeft() > 0) for (const x of radarHunters()) {
+    if (!x.pos) continue;
+    L.marker([x.pos.lat, x.pos.lng], { icon: pin("h") }).bindTooltip(`Radar · ${x.nick} · ${clock(x.pos.t)} Uhr`, { permanent: true, direction: "top", offset: [0, -10] }).addTo(G.layers);
+    pts.push([x.pos.lat, x.pos.lng]);
+  }
   // andere Jäger (nur für Jäger)
   if (role === "hunter") for (const p of G.players) {
     if (p.id === myId || p.role !== "hunter" || !p.pos || Date.now() - p.pos.t > 10 * 60000) continue;
@@ -518,7 +525,7 @@ function drawMap(role) {
   }
   // Ausschnitt nur anpassen, wenn eine neue Meldung kam oder ein Live-Ping beginnt
   const last = reveals.at(-1);
-  const fitKey = (last?.id || "none") + (pts.length) + (lives.length ? "live" : "");
+  const fitKey = (last?.id || "none") + (pts.length) + (lives.length ? "live" : "") + (role === "runner" && radarLeft() > 0 ? "radar" + radarHunters().filter(x => x.pos).length : "");
   if (G.fitFor !== fitKey && pts.length && (last || !FIELD.loaded)) {
     G.fitFor = fitKey;
     if (pts.length === 1) G.map.setView(pts[0], 14); else G.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
@@ -561,7 +568,8 @@ function runnerPanel() {
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
         h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
-        h("button", { type: "button", class: "ghost", id: "r-border", onclick: useBorder }, "Grenzgänger ziehen"))),
+        h("button", { type: "button", class: "ghost", id: "r-border", onclick: useBorder }, "Grenzgänger ziehen"),
+        h("button", { type: "button", class: "ghost", id: "r-radar", onclick: useRadar }, "Radar ziehen"))),
     err);
 }
 let jokerArmed = false;
@@ -668,6 +676,44 @@ async function liveTick() {
   finally { liveState.busy = false; }
 }
 const liveRunners = () => G.game?.status === "running" && !borderLeft() ? G.players.filter(x => x.role === "runner" && x.live) : [];
+/* Radar-Joker: einmal pro Spiel ein einmaliger Ping mit den Standorten aller Jäger.
+   Beim Ziehen werden die zuletzt geteilten Jägerpositionen gespeichert. Jede Jäger-App, die den Joker
+   sieht, schickt einmal ihren aktuellen GPS-Standort hinterher (Ereignis "radarpos_<id>"), aber nur
+   in den ersten RADAR_ANSWER ms – danach bleibt das Bild eingefroren. */
+const RADAR_SHOW = 10 * 60000, RADAR_ANSWER = 2 * 60000;
+const radarPass = () => G.events.find(e => e.type === "radar") || null;
+const radarLeft = (now = Date.now()) => { const r = radarPass(); return r ? Math.max(0, r.at + RADAR_SHOW - now) : 0; };
+function radarHunters() {
+  const r = radarPass(); if (!r) return [];
+  const ids = new Set([...(r.hunters || []).map(x => x.id), ...G.players.filter(p => p.role === "hunter").map(p => p.id)]);
+  return [...ids].map(id => {
+    const ans = G.events.find(e => e.type === "radarpos" && e.by === id && e.at <= r.at + RADAR_ANSWER);
+    const old = (r.hunters || []).find(x => x.id === id);
+    const pos = ans ? { lat: ans.lat, lng: ans.lng, acc: ans.acc, t: ans.at } : old?.lat != null ? old : null;
+    return { id, nick: nickOf(id) !== "Jemand" ? nickOf(id) : old?.nick || "Jäger", pos };
+  });
+}
+const compass = (a, b) => { const r = x => x * Math.PI / 180, y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat)),
+  x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
+  return ["N", "NO", "O", "SO", "S", "SW", "W", "NW"][Math.round(((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) / 45) % 8]; };
+let radarArmed = false;
+async function useRadar(e) {
+  if (radarPass() || G.game?.status !== "running") return;
+  const btn = e.currentTarget;
+  if (!radarArmed) { radarArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { radarArmed = false; update(); }, 4000); return; }
+  radarArmed = false; btn.disabled = true;
+  const hunters = G.players.filter(p => p.role === "hunter").map(p => ({ id: p.id, nick: p.nick, ...(p.pos ? { lat: p.pos.lat, lng: p.pos.lng, acc: p.pos.acc, t: p.pos.t } : {}) }));
+  try { await setEvent("radar", { type: "radar", hunters }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
+let radarAnswered = false;
+function radarAnswer() { // läuft auf den Jäger-Handys
+  const r = radarPass();
+  if (!r || radarAnswered || Date.now() > r.at + RADAR_ANSWER || !GPS.fresh()) return;
+  if (G.events.some(e => e.id === "radarpos_" + myId)) { radarAnswered = true; return; }
+  radarAnswered = true;
+  setEvent("radarpos_" + myId, { type: "radarpos", lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc }).catch(x => { console.error(x); radarAnswered = false; });
+}
 let borderArmed = false;
 async function useBorder(e) {
   if (borderPass() || G.game?.status !== "running") return;
@@ -695,7 +741,7 @@ function update() {
   if (g.status !== "running") { drawMap(role); return; }
   const ph = phase(), now = Date.now();
   if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
-  if (role === "runner") { maybeAutoReveal(ph); liveTick(); }
+  if (role === "runner") { maybeAutoReveal(ph); liveTick(); } else radarAnswer();
   const lives = liveRunners();
   if (role === "hunter") { const sig = lives.map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
 
@@ -716,6 +762,14 @@ function update() {
         dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
         h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    const rl = radarLeft(now);
+    if (rl > 0 && role === "runner") {
+      const me_ = GPS.fresh() ? GPS.fix : lastReveal()?.lat != null ? lastReveal() : null;
+      kids.push(h("div", { class: "live-box" },
+        h("div", { class: "cap" }, `Radar · Jäger-Standorte · noch ${dur(rl)} sichtbar`),
+        ...radarHunters().map(x => h("div", { class: "meta" }, `${x.nick}: `, !x.pos ? "kein Standort" :
+          [me_ ? `${fmtKm(km(me_, x.pos))} Richtung ${compass(me_, x.pos)}` : fmtCoord(x.pos), ` · Stand ${clock(x.pos.t)} Uhr`]))));
+    }
     const bl = borderLeft(now);
     if (bl > 0 && role === "runner") kids.push(h("div", { class: "live-box" },
       h("div", { class: "alert" }, `GRENZGÄNGER aktiv: noch ${dur(bl)} – so lange sehen euch die Jäger nicht live.`),
@@ -760,6 +814,8 @@ function update() {
     rh.textContent = (!ph.hunting ? `Euer Vorsprung läuft. Die erste Meldung geht um ${clock(ph.first)} Uhr automatisch raus.`
       : ph.due ? `Meldung fällig seit ${clock(ph.slotStart)} Uhr.`
       : `Meldung für diesen Takt ist raus. Nächste automatisch um ${clock(ph.next)} Uhr.`) + gpsNote;
+    const rb = $("#r-radar"); if (rb && !radarArmed) { const r = radarPass();
+      rb.textContent = !r ? "Radar ziehen (Jäger einmal orten)" : radarLeft(now) > 0 ? `Radar · sichtbar noch ${dur(radarLeft(now))}` : "Radar verbraucht"; rb.disabled = !!r; }
     const bb = $("#r-border"); if (bb && !borderArmed) { const b = borderPass();
       bb.textContent = !b ? "Grenzgänger ziehen (10 Min. ohne Live-Ping)" : borderLeft(now) > 0 ? `Grenzgänger läuft · ${dur(borderLeft(now))}` : "Grenzgänger verbraucht"; bb.disabled = !!b; }
     const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0; }
@@ -779,13 +835,13 @@ async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true
 let feedSig = "";
 function renderFeed(role) {
   const feed = $("#feed"); if (!feed) return;
-  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role));
+  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role) && e.type !== "radarpos");
   const sig = role + vis.map(e => e.id + e.at).join() + G.players.length;
   if (sig === feedSig && feed.childElementCount) return; feedSig = sig;
   const line = e => {
     const who = nickOf(e.by);
     // Jäger sehen bei Jokern nur „Joker gezogen“ – keine Art, keinen Namen, keine Dauer.
-    if (role === "hunter" && (e.type === "joker" || e.type === "border")) return ["sys", "Joker", "Joker gezogen."];
+    if (role === "hunter" && (e.type === "joker" || e.type === "border" || e.type === "radar")) return ["sys", "Joker", "Joker gezogen."];
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
       case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
@@ -793,6 +849,7 @@ function renderFeed(role) {
       case "in": return e.masked && role === "runner" ? ["sys", "Live aus", "Grenzgänger: Live-Standort aus. Die Jäger sehen „Zurück im Feld“."]
         : ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
       case "border": return ["sys", "Grenzgänger", `${who} hat den Grenzgänger gezogen: 10 Min. kein Live-Standort außerhalb des Spielfelds (bis ${clock(e.at + BORDER_MS)} Uhr). Die Jäger sehen nur „Joker gezogen“.`];
+      case "radar": return ["sys", "Radar", `${who} hat das Radar gezogen: Standorte der Jäger 10 Min. auf eurer Karte (bis ${clock(e.at + RADAR_SHOW)} Uhr). Die Jäger sehen nur „Joker gezogen“.`];
       case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus. Die Jäger sehen nur „Joker gezogen“.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
