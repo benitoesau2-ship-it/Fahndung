@@ -1,6 +1,6 @@
 // Minimaler Service Worker: macht die App installierbar und hält die App-Dateien
 // für schlechtes Netz im Zug vor. Spieldaten kommen immer live aus Firebase.
-const CACHE = "fahndung-v3";
+const CACHE = "fahndung-v15";
 const FILES = ["./", "index.html", "style.css", "app.js", "config.js", "icon.svg", "manifest.webmanifest", "spielfeld.kml",
   "leaflet.js", "leaflet.css", "firebase-app.js", "firebase-firestore.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

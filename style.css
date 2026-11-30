@@ -134,5 +134,29 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .pin{width:18px;height:18px;border-radius:50%;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .pin.r{background:var(--runner)}.pin.h{background:var(--hunter)}.pin.me{background:#111;border-color:var(--flap-ink)}
 .pin.start{background:#28c850}
+.pin.live{background:var(--hunter);width:22px;height:22px;margin:-2px}
+@media (prefers-reduced-motion:no-preference){.pin.live{animation:livepulse 1.2s ease-out infinite}}
+@keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(196,43,43,.7)}100%{box-shadow:0 0 0 16px rgba(196,43,43,0)}}
+.board .live-box{display:grid;gap:4px}
 .board .dist{color:var(--flap-ink)}
 .maptoggle{font:600 .85rem var(--f-body);padding:7px 12px;border-radius:4px;border:2px solid rgba(0,0,0,.25);background:#fff;color:#15181a;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+
+/* Regeln im Spiel */
+.rules-panel summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}
+.rules-panel summary::-webkit-details-marker{display:none}
+.rules-panel summary::before{content:"▸";font-size:1.1rem;transition:transform .15s}
+.rules-panel[open] summary::before{transform:rotate(90deg)}
+.rules-panel summary h3{margin:0}
+.rules-h{margin:22px 0 0;padding-top:12px;border-top:1px solid var(--line);font-family:var(--f-mono);font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.rules-panel .rules b{font-size:1rem}
+
+/* Spielleitung */
+.pin.hunt{background:var(--hunter);border-radius:4px}
+.pin.run{background:var(--runner);width:22px;height:22px;margin:-2px}
+.codes{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.codebox{border:1px solid var(--line);border-radius:6px;padding:12px;display:grid;gap:8px}
+.codebox.hunter{border-top:4px solid var(--hunter)} .codebox.runner{border-top:4px solid var(--runner)}
+.code.big{font-size:2rem;letter-spacing:.2em}
+.panel.lead{border-top:4px solid var(--ink)}
+.lead-roster li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+button.small{padding:4px 10px;font-size:.85rem;min-height:0}

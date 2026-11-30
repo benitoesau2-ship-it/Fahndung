@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Fahndung</string>
+    <string name="title_activity_main">Fahndung</string>
+    <string name="package_name">de.fahndung.app</string>
+    <string name="custom_url_scheme">de.fahndung.app</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">Standort im Spiel</string>
+</resources>

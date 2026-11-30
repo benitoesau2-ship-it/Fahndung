@@ -1,11 +1,13 @@
 # Fahndung
 
 Web-App für eine Verfolgungsjagd mit Bus und Bahn: Ein Team flieht, alle anderen jagen.
-Das Handy des gejagten Teams schickt im eingestellten Takt automatisch seinen GPS-Standort an alle Jäger.
+Das Handy des gejagten Teams schickt automatisch seinen GPS-Standort an alle Jäger – anfangs im eingestellten Takt (z. B. alle 20 Min.), gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min.
 
 **Funktionen:** Spielcode und Einladungslink, Vorsprung, automatische GPS-Meldungen mit Ortsnamen,
 Karte mit Fluchtspur, Entfernungsanzeige für Jäger, geteilte Jägerpositionen, Joker, Team-Chats,
-„Gefasst!“ mit Bestätigung, installierbar auf dem Homescreen.
+„Gefasst!“ mit Bestätigung, Live-Standort für die Jäger, solange das gejagte Team außerhalb des Spielfelds ist,
+Grenzgänger-Joker (einmal 10 Min. außerhalb ohne Live-Ping), Radar-Joker (einmal die Jäger orten),
+Jäger-Joker (Sofortortung, Live-Blick 3 Min., Heiß-Kalt 5 Min.), installierbar auf dem Homescreen.
 
 ## Einrichten (einmalig, ca. 10 Minuten)
 
@@ -22,6 +24,17 @@ Karte mit Fluchtspur, Entfernungsanzeige für Jäger, geteilte Jägerpositionen,
 3. Nach ein bis zwei Minuten läuft die App unter `https://<name>.github.io/<repo>/`.
 
 GPS funktioniert im Browser nur über HTTPS – GitHub Pages liefert das automatisch.
+
+## Spielleitung und Codes
+- Wer ein Spiel anlegt, ist **Spielleitung** und spielt nicht mit. Die Spielleitung bekommt einen
+  **Code für die Jäger** und einen **Code für die Gejagten** (je 6 Zeichen) und verteilt sie.
+  Wer mit einem Code beitritt, hat automatisch die passende Rolle.
+- Der **Spielleitungs-Link** ist der Schlüssel zur Leitung: Wer ihn hat, ist Spielleitung. Gut aufheben,
+  nicht weitergeben. Damit kommt man auch auf einem anderen Gerät wieder rein.
+- Die Spielleitung sieht alle Standorte und Joker live, beide Team-Chats, kann Durchsagen schicken,
+  Spieler verschieben oder entfernen, Codes erneuern, einen Streit um „Gefasst!“ entscheiden und das Spiel beenden.
+- **Nach diesem Update `firestore.rules` neu in der Firebase-Konsole veröffentlichen** (neue Sammlung `codes`),
+  sonst kann kein neues Spiel angelegt werden.
 
 ## Wichtig beim Spielen
 - **App offen lassen:** Browser dürfen im Hintergrund oder bei gesperrtem Bildschirm kein GPS senden.

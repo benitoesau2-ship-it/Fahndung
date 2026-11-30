@@ -1,0 +1,8 @@
+{
+  "appId": "de.fahndung.app",
+  "appName": "Fahndung",
+  "webDir": "www",
+  "android": {
+    "useLegacyBridge": true
+  }
+}

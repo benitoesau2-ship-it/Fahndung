@@ -24,6 +24,8 @@ const LS = {
 const rid = (n = 16) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
 const CODE_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(5)), b => CODE_ABC[b % CODE_ABC.length]).join("");
+const newJoinCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => CODE_ABC[b % CODE_ABC.length]).join("");
+const sha256 = async t => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t))), b => b.toString(16).padStart(2, "0")).join("");
 const pad = n => String(n).padStart(2, "0");
 function dur(ms) { ms = Math.max(0, ms); const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60; return hh ? `${hh}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`; }
 const clock = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -69,6 +71,45 @@ const exists = s => typeof s.exists === "function" ? s.exists() : s.exists;
 let myId = LS.get("fahndung.pid", null);
 if (!myId) { myId = rid(); LS.set("fahndung.pid", myId); }
 
+/* ---------- Native App (Capacitor) ----------
+   In der installierten Android-/iOS-App läuft GPS über ein Plugin auch im Hintergrund und bei
+   gesperrtem Bildschirm. Wichtige Schreibvorgänge (Meldungen, Live-Ping, Radar, Jägerpositionen)
+   gehen dort über die Firestore-REST-API mit nativem HTTP, weil Android Netzwerkanfragen aus der
+   WebView nach einigen Minuten im Hintergrund drosselt. */
+const CAP = window.Capacitor;
+const NATIVE = !!CAP?.isNativePlatform?.();
+const BG = NATIVE ? CAP.registerPlugin("BackgroundGeolocation") : null;
+const NHTTP = NATIVE ? CAP.Plugins?.CapacitorHttp : null;
+const restOK = () => !!(NHTTP && isLive && cfg.apiKey && cfg.projectId);
+function fsVal(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (typeof v === "string") return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(fsVal) } };
+  return { mapValue: { fields: fsFields(v) } };
+}
+function fsFields(o) { const f = {}; for (const [k, v] of Object.entries(o)) if (v !== undefined) f[k] = fsVal(v); return f; }
+async function restWrite(path, data, mask) { // mask = Feldnamen → nur diese Felder ändern (wie update), sonst ganz ersetzen (wie set)
+  const q = [`key=${encodeURIComponent(cfg.apiKey)}`, ...(mask ? mask.map(m => `updateMask.fieldPaths=${encodeURIComponent(m)}`).concat("currentDocument.exists=true") : [])];
+  const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${path}?${q.join("&")}`;
+  const r = await NHTTP.request({ url, method: "PATCH", headers: { "Content-Type": "application/json" }, data: { fields: fsFields(data) } });
+  if (r.status < 200 || r.status >= 300) throw new Error(`Firestore REST ${r.status}: ${JSON.stringify(r.data).slice(0, 200)}`);
+}
+// Schreibt ein Ereignis; in der App nativ + sofort lokal sichtbar (auch wenn der Listener im Hintergrund schläft).
+async function writeEvent(id, e) {
+  if (!restOK()) return id ? db.collection(`games/${G.code}/events`).doc(id).set(e) : db.collection(`games/${G.code}/events`).add(e);
+  id = id || rid(20);
+  await restWrite(`games/${G.code}/events/${id}`, e);
+  if (!G.events.some(x => x.id === id)) { G.events = [...G.events, { id, ...e }].sort((a, b) => a.at - b.at); }
+  else G.events = G.events.map(x => x.id === id ? { id, ...e } : x);
+}
+// Ändert Felder im eigenen Spielerdokument (pos, live).
+async function updateMe(fields) {
+  if (restOK()) { await restWrite(`games/${G.code}/players/${myId}`, fields, Object.keys(fields)); G.players = G.players.map(p => p.id === myId ? { ...p, ...fields } : p); }
+  else await db.doc(`games/${G.code}/players/${myId}`).update(fields);
+}
+
 /* ---------- GPS ---------- */
 const GPS = {
   watch: null, fix: null, err: null, lastShare: 0,
@@ -77,6 +118,7 @@ const GPS = {
     if (!this.supported) { this.err = "Dieser Browser kann keinen Standort liefern."; update(); return; }
     if (this.watch != null) return;
     this.err = null;
+    if (BG) return this.startNative();
     this.watch = navigator.geolocation.watchPosition(p => {
       this.fix = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), speed: p.coords.speed, t: Date.now() };
       this.err = null; LS.set("fahndung.gps", true); onFix();
@@ -89,7 +131,30 @@ const GPS = {
     keepAwake();
     update();
   },
-  stop() { if (this.watch != null) navigator.geolocation.clearWatch(this.watch); this.watch = null; LS.set("fahndung.gps", false); update(); },
+  startNative() {
+    this.watch = "pending";
+    CAP.Plugins?.LocalNotifications?.requestPermissions?.().catch(() => {}); // Android 13+: Hinweis „Standort aktiv“
+    BG.addWatcher({
+      backgroundTitle: "Fahndung läuft",
+      backgroundMessage: "Dein Standort wird im Spiel geteilt – auch bei gesperrtem Bildschirm.",
+      requestPermissions: true, stale: false, distanceFilter: 0
+    }, (loc, e) => {
+      if (e) {
+        this.err = e.code === "NOT_AUTHORIZED" ? "Standortzugriff abgelehnt. Tipp hier, um die Einstellungen zu öffnen, und erlaube „Standort“ (iPhone: „Immer“)." : "Standort gerade nicht verfügbar.";
+        if (e.code === "NOT_AUTHORIZED") { this.denied = true; this.stop(); }
+        update(); return;
+      }
+      if (!loc) return;
+      this.fix = { lat: loc.latitude, lng: loc.longitude, acc: Math.round(loc.accuracy), speed: loc.speed, t: Date.now() };
+      this.err = null; this.denied = false; LS.set("fahndung.gps", true); onFix();
+    }).then(id => { if (this.watch === "pending") this.watch = id; else BG.removeWatcher({ id }); })
+      .catch(x => { console.error(x); this.watch = null; this.err = "GPS konnte nicht gestartet werden."; update(); });
+    keepAwake(); update();
+  },
+  stop() {
+    if (this.watch != null) { if (BG) { if (this.watch !== "pending") BG.removeWatcher({ id: this.watch }).catch(() => {}); } else navigator.geolocation.clearWatch(this.watch); }
+    this.watch = null; if (!this.denied) LS.set("fahndung.gps", false); update();
+  },
   fresh(maxAge = 120000) { return !!this.fix && Date.now() - this.fix.t < maxAge; }
 };
 let wake = null;
@@ -115,7 +180,43 @@ async function placeName(p) {
 }
 
 /* ---------- Spielzustand ---------- */
-const G = { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null };
+const G = { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null, lead: false };
+/* Spielleitung: Wer den geheimen Link hat, ist Spielleitung. Im Spiel steht nur der SHA-256-Hash des Geheimnisses. */
+const isLead = () => G.lead === true;
+const leadKey = game => "fahndung.lead." + game;
+async function checkLead() {
+  const secret = LS.get(leadKey(G.code), null), code = G.code;
+  const ok = !!(secret && G.game?.leadHash && await sha256(secret) === G.game.leadHash);
+  if (G.code !== code) return;
+  if (!ok && secret) LS.set(leadKey(code), null);
+  if (ok !== G.lead) { G.lead = ok; render(); }
+}
+// Spielcodes für Jäger und Gejagte: codes/{CODE} → { game, role }. Gültig ist nur der Code, der gerade im Spiel steht.
+async function createJoinCode(game, role) {
+  for (let i = 0; i < 6; i++) {
+    const c = newJoinCode(), ref = db.doc("codes/" + c);
+    if (exists(await ref.get())) continue;
+    await ref.set({ game, role }); return c;
+  }
+  throw new Error("Kein freier Code gefunden");
+}
+async function resolveJoinCode(code) {
+  const cs = await db.doc("codes/" + code).get();
+  if (!exists(cs)) return { err: "Diesen Code gibt es nicht. Tippfehler?" };
+  const { game, role } = cs.data();
+  const gs = await db.doc("games/" + game).get();
+  if (!exists(gs)) return { err: "Das Spiel zu diesem Code gibt es nicht mehr." };
+  const g = gs.data();
+  if (g.codes?.[role] !== code) return { err: "Dieser Code ist nicht mehr gültig. Frag die Spielleitung nach dem neuen." };
+  return { game, role, g };
+}
+async function joinWithCode(code, nick) {
+  const r = await resolveJoinCode(code); if (r.err) return r.err;
+  LS.set("fahndung.nick", nick);
+  await db.doc(`games/${r.game}/players/${myId}`).set({ nick, role: r.role, joinedAt: Date.now() });
+  remember(r.game, r.g.name); location.hash = r.game; return null;
+}
+const roleName = r => r === "runner" ? "Gejagte" : r === "hunter" ? "Jäger" : "Alle";
 const autoTried = new Set();
 
 function boot() {
@@ -127,8 +228,30 @@ function boot() {
   route();
 }
 function route() {
-  const code = (location.hash || "").slice(1).toUpperCase();
+  const raw = (location.hash || "").slice(1), code = raw.toUpperCase();
+  let m;
+  if ((m = raw.match(/^\/lead\/([A-Za-z0-9]{5})\/([a-z0-9]{16,64})$/))) { LS.set(leadKey(m[1].toUpperCase()), m[2]); location.replace("#" + m[1].toUpperCase()); return; }
+  if ((m = code.match(/^\/JOIN\/([A-Z0-9]{6})$/))) { closeGame(); renderJoinCode(m[1]); return; }
   if (/^[A-Z0-9]{5}$/.test(code)) openGame(code); else { closeGame(); renderHome(); }
+}
+function renderJoinCode(code) {
+  const app = $("#app"); app.replaceChildren(h("p", { class: "muted" }, "Prüfe Code ", h("span", { class: "code" }, code), " …"));
+  resolveJoinCode(code).then(r => {
+    if (r.err) { app.replaceChildren(notFound(code, r.err)); return; }
+    const err = h("p", { class: "err", role: "alert" });
+    app.replaceChildren(h("div", { class: "panel", style: "max-width:560px" },
+      h("p", { class: "label" }, "Einladung · Code ", h("span", { class: "code" }, code)),
+      h("h2", null, r.g.name),
+      h("p", null, "Du spielst als ", h("span", { class: "tag " + r.role }, r.role === "runner" ? "Gejagt" : "Jäger"), r.g.status === "running" ? " · das Spiel läuft bereits" : r.g.status !== "lobby" ? " · das Spiel ist schon vorbei" : ""),
+      h("form", { onsubmit: async e => {
+        e.preventDefault(); const nick = String(new FormData(e.target).get("nick")).trim();
+        if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
+        try { const x = await joinWithCode(code, nick); if (x) err.textContent = x; } catch (x) { console.error(x); err.textContent = "Beitreten hat nicht geklappt. Versuch es noch einmal."; }
+      } },
+        h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "jc-nick", name: "nick", maxlength: "24", value: LS.get("fahndung.nick", ""), required: true })),
+        h("div", { class: "btns" }, h("button", { type: "submit", class: "big" }, "Beitreten"), h("a", { href: "#", class: "pill" }, "Abbrechen"))),
+      err));
+  }).catch(x => { console.error(x); app.replaceChildren(notFound(code, "Der Code konnte nicht geprüft werden. Prüf deine Verbindung.")); });
 }
 
 /* ---------- Startseite ---------- */
@@ -147,38 +270,44 @@ function renderHome() {
 
   const create = h("form", { onsubmit: async e => {
     e.preventDefault(); err.textContent = "";
-    const f = new FormData(e.target);
-    const nick = String(f.get("nick")).trim(); if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
-    LS.set("fahndung.nick", nick);
-    const code = newCode();
+    const f = new FormData(e.target), btn = e.submitter; if (btn) btn.disabled = true;
+    const code = newCode(), secret = rid(24);
     const game = { name: String(f.get("name")).trim() || "Fahndung", status: "lobby", host: myId, createdAt: Date.now(),
       durationMin: Math.round(+f.get("dur") * 60), headstartMin: +f.get("head"), intervalMin: +f.get("iv"), jokers: +f.get("jok"),
       graceMin: 5, claim: null };
     try {
+      game.codes = { hunter: await createJoinCode(code, "hunter"), runner: await createJoinCode(code, "runner") };
+      game.leadHash = await sha256(secret);
       await db.doc("games/" + code).set(game);
-      await db.doc(`games/${code}/players/${myId}`).set({ nick, role: f.get("role"), joinedAt: Date.now() });
+      LS.set(leadKey(code), secret); LS.set("fahndung.newLead", code);
       remember(code, game.name); location.hash = code;
-    } catch (x) { console.error(x); err.textContent = "Spiel konnte nicht angelegt werden. Prüf deine Verbindung und versuch es noch einmal."; }
+    } catch (x) { console.error(x); if (btn) btn.disabled = false;
+      err.textContent = "Spiel konnte nicht angelegt werden. Prüf deine Verbindung. (Falls das Spiel online läuft: Sind die neuen firestore.rules in der Firebase-Konsole veröffentlicht?)"; }
   } },
     h("h2", null, "Neue Jagd anlegen"),
+    h("p", { class: "note" }, "Du bist Spielleitung und spielst nicht mit. Danach bekommst du einen Code für die Jäger und einen für die Gejagten."),
     h("div", { class: "fields" },
-      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Fahndung Müden–Hohne", maxlength: "60" })),
-      h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "c-nick", name: "nick", value: LS.get("fahndung.nick", ""), maxlength: "24", placeholder: "z. B. Lena", required: true }))),
+      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Fahndung Müden–Hohne", maxlength: "60" }))),
     h("div", { class: "fields" },
       h("label", { class: "f" }, "Spieldauer (Std.)", h("input", { id: "c-dur", name: "dur", type: "number", min: "0.5", max: "24", step: "0.5", value: "4" })),
       h("label", { class: "f" }, "Vorsprung (Min.)", h("input", { id: "c-head", name: "head", type: "number", min: "0", max: "180", value: "20" })),
-      h("label", { class: "f" }, "Meldung alle (Min.)", h("input", { id: "c-iv", name: "iv", type: "number", min: "1", max: "180", value: "20" })),
-      h("label", { class: "f" }, "Joker", h("input", { id: "c-jok", name: "jok", type: "number", min: "0", max: "5", value: "1" }))),
-    roleSeg("c-role", "runner"),
-    h("div", { class: "btns" }, h("button", { class: "big", type: "submit" }, "Spiel anlegen")));
+      h("label", { class: "f" }, "Erste Meldungen alle (Min.)", h("input", { id: "c-iv", name: "iv", type: "number", min: "1", max: "180", value: "20" })),
+      h("label", { class: "f" }, "Funkstille-Joker", h("input", { id: "c-jok", name: "jok", type: "number", min: "0", max: "5", value: "1" }))),
+    h("div", { class: "btns" }, h("button", { class: "big", type: "submit", id: "c-submit" }, "Spiel anlegen")));
 
-  const join = h("form", { onsubmit: e => {
-    e.preventDefault(); const code = String(new FormData(e.target).get("code")).trim().toUpperCase();
-    if (!/^[A-Z0-9]{5}$/.test(code)) { err.textContent = "Ein Spielcode hat 5 Zeichen, z. B. K7QMR."; return; }
-    location.hash = code;
+  const join = h("form", { onsubmit: async e => {
+    e.preventDefault(); err.textContent = "";
+    const f = new FormData(e.target), code = String(f.get("code")).trim().toUpperCase(), nick = String(f.get("nick")).trim();
+    if (/^[A-Z0-9]{5}$/.test(code)) { location.hash = code; return; } // ältere Spiele ohne Team-Codes
+    if (!/^[A-Z0-9]{6}$/.test(code)) { err.textContent = "Ein Code hat 6 Zeichen, z. B. K7QMRT. Du bekommst ihn von der Spielleitung."; return; }
+    if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
+    try { const x = await joinWithCode(code, nick); if (x) err.textContent = x; } catch (x) { console.error(x); err.textContent = "Beitreten hat nicht geklappt. Prüf deine Verbindung."; }
   } },
     h("h2", null, "Mitspielen"),
-    h("label", { class: "f" }, "Spielcode", h("input", { id: "j-code", name: "code", class: "code", maxlength: "5", placeholder: "K7QMR", autocomplete: "off", autocapitalize: "characters", style: "text-transform:uppercase" })),
+    h("div", { class: "fields" },
+      h("label", { class: "f" }, "Dein Code (von der Spielleitung)", h("input", { id: "j-code", name: "code", class: "code", maxlength: "6", placeholder: "K7QMRT", autocomplete: "off", autocapitalize: "characters", style: "text-transform:uppercase" })),
+      h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "j-nick", name: "nick", maxlength: "24", value: LS.get("fahndung.nick", ""), placeholder: "z. B. Lena" }))),
+    h("p", { class: "note" }, "Mit dem Jäger-Code bist du Jäger, mit dem Gejagten-Code gejagt."),
     h("div", { class: "btns" }, h("button", { type: "submit", class: "ghost" }, "Beitreten")),
     recent.length ? h("div", null, h("p", { class: "label" }, "Deine letzten Spiele"),
       h("div", { class: "recent" }, recent.map(r => h("a", { href: "#" + r.code, class: "pill" }, h("span", { class: "code" }, r.code), r.name)))) : null);
@@ -193,8 +322,9 @@ function renderHome() {
     gpsBar(),
     h("ul", { class: "rules" },
       h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
-      h("li", null, h("b", null, "GPS-Meldung"), "Im festen Takt schickt das Handy des gejagten Teams automatisch seinen Standort an alle Jäger. Die App muss dafür offen sein."),
-      h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
+      h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
+      h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
+      h("li", null, h("b", null, "Joker"), "Beide Teams haben geheime Joker. Welche, seht ihr erst im Spiel – und nur eure eigenen."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
     err,
@@ -213,6 +343,7 @@ function renderGps() {
   const txt = GPS.err ? GPS.err : !on ? "Schalte GPS ein, damit die App deinen Standort kennt." : fresh ? `Letzte Position ${Math.round((Date.now() - GPS.fix.t) / 1000)} s alt.` : "Warte auf die erste Position.";
   el.replaceChildren(chip, h("span", { class: "note", style: "flex:1;min-width:12rem" }, txt),
     on ? h("button", { class: "ghost", id: "gps-off", onclick: () => GPS.stop() }, "GPS aus")
+       : GPS.denied && BG ? h("button", { id: "gps-settings", onclick: () => BG.openSettings() }, "Einstellungen öffnen")
        : h("button", { id: "gps-on", onclick: () => GPS.start() }, "GPS einschalten"));
 }
 
@@ -220,7 +351,7 @@ function renderGps() {
 function closeGame() {
   G.unsubs.forEach(u => { try { u(); } catch {} });
   if (G.map) { G.map.remove(); }
-  Object.assign(G, { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null });
+  Object.assign(G, { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null, lead: false });
 }
 function openGame(code) {
   if (G.code === code) return;
@@ -231,13 +362,14 @@ function openGame(code) {
   G.unsubs.push(db.doc("games/" + code).onSnapshot(s => {
     clearTimeout(timer);
     if (!exists(s)) { $("#app").replaceChildren(notFound(code, "Unter diesem Code gibt es kein Spiel. Tippfehler?")); G.game = null; G.built = null; return; }
-    G.game = s.data(); remember(code, G.game.name); render();
+    G.game = s.data(); remember(code, G.game.name); checkLead(); render();
   }, onErr));
   G.unsubs.push(db.collection(`games/${code}/players`).onSnapshot(s => { G.players = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, onErr));
   G.unsubs.push(db.collection(`games/${code}/events`).onSnapshot(s => {
     const before = G.events.length;
     G.events = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.at - b.at);
     if (before && G.events.length > before && me()?.role === "hunter" && G.events.at(-1).type === "reveal") buzz([120, 80, 120]);
+    if (before && G.events.length > before && !isLead() && G.events.at(-1).type === "announce" && ["all", me()?.role].includes(G.events.at(-1).to)) buzz([300, 120, 300]);
     render();
   }, onErr));
 }
@@ -246,55 +378,103 @@ function notFound(code, msg) { return h("div", { class: "panel" }, h("h2", null,
 const me = () => G.players.find(p => p.id === myId);
 const nickOf = id => G.players.find(p => p.id === id)?.nick || "Jemand";
 const events = () => db.collection(`games/${G.code}/events`);
-const addEvent = e => events().add({ ...e, by: myId, at: Date.now() });
-const setEvent = (id, e) => events().doc(id).set({ ...e, by: myId, at: Date.now() });
+const addEvent = e => writeEvent(null, { ...e, by: myId, at: Date.now() });
+const setEvent = (id, e) => writeEvent(id, { ...e, by: myId, at: Date.now() });
 
+/* Meldetakt: startet bei intervalMin (z. B. 20) und wird kürzer, bis MIN_IV (3 Min.).
+   Es gilt jeweils der kürzere von zwei Takten:
+   - Spielzeit: linear von intervalMin am Ende des Vorsprungs bis MIN_IV am Spielende
+   - Zielnähe: ab GOAlvFAR km Abstand zur Ziel-Linie intervalMin, bei GOAlvNEAR km MIN_IV
+   Der Abstand wird an der Meldung des jeweiligen Takts gemessen (sonst an der letzten davor),
+   so berechnen alle Geräte denselben Zeitplan. */
+const MIN_IV = 3, GOAlvFAR = 8, GOAlvNEAR = 0.5;
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function revealPosFor(k, slotStart) {
+  const own = G.events.find(e => e.id === "r" + k && e.lat != null);
+  if (own) return own;
+  for (let i = G.events.length - 1; i >= 0; i--) { const e = G.events[i]; if (e.type === "reveal" && e.lat != null && e.at <= slotStart) return e; }
+  return null;
+}
+function intervalAt(k, slotStart, first, end) {
+  const max = G.game.intervalMin, min = Math.min(MIN_IV, max);
+  const byTime = max - (max - min) * clamp01((slotStart - first) / Math.max(1, end - first));
+  let byGoal = Infinity, dist = null; const gl = goalLine(), pos = revealPosFor(k, slotStart);
+  if (gl && pos) { dist = kmToLine(pos, gl.pts); byGoal = min + (max - min) * clamp01((dist - GOAlvNEAR) / (GOAlvFAR - GOAlvNEAR)); }
+  const minutes = Math.max(min, Math.min(max, Math.round(Math.min(byTime, byGoal))));
+  return { ms: minutes * 60000, minutes, reason: byGoal < byTime && Math.round(byGoal) < Math.round(byTime) ? "goal" : "time", dist };
+}
 function phase(now = Date.now()) {
   const g = G.game; if (!g?.startedAt) return null;
-  const first = g.startedAt + g.headstartMin * 60000, iv = g.intervalMin * 60000, end = g.startedAt + g.durationMin * 60000;
-  const slot = now < first ? -1 : Math.floor((now - first) / iv);
-  const slotStart = slot < 0 ? null : first + slot * iv;
-  const next = now < first ? first : first + (slot + 1) * iv;
+  const first = g.startedAt + g.headstartMin * 60000, end = g.startedAt + g.durationMin * 60000;
+  let slot = -1, slotStart = null, next = first, cur = null;
+  if (now >= first) {
+    let k = 0, start = first, iv = intervalAt(0, first, first, end);
+    while (start + iv.ms <= now && k < 2000) { start += iv.ms; k++; iv = intervalAt(k, start, first, end); }
+    slot = k; slotStart = start; next = start + iv.ms; cur = iv;
+  } else cur = intervalAt(0, first, first, end);
   const covered = k => G.events.some(e => e.id === "r" + k);
   const jokersLeft = g.jokers - G.events.filter(e => e.type === "joker").length;
-  return { first, end, slot, slotStart, next, covered, jokersLeft, hunting: now >= first,
-    due: slot >= 0 && !covered(slot), late: slot >= 0 && !covered(slot) && now - slotStart > g.graceMin * 60000 };
+  const grace = Math.min(g.graceMin * 60000, (cur?.ms || 60000) / 2);
+  return { first, end, slot, slotStart, next, covered, jokersLeft, hunting: now >= first, cur, grace,
+    due: slot >= 0 && !covered(slot), late: slot >= 0 && !covered(slot) && now - slotStart > grace };
 }
 const lastReveal = () => { for (let i = G.events.length - 1; i >= 0; i--) if (G.events[i].type === "reveal") return G.events[i]; return null; };
 
 function render() {
   if (!G.game) return;
   const p = me();
-  const key = !p ? "join" : `${G.game.status}|${p.role}`;
+  const key = isLead() ? `${G.game.status}|lead` : !p ? "join" : `${G.game.status}|${p.role}`;
   if (G.built !== key) { G.built = key; build(key); }
   update();
 }
 
 function shareRow() {
-  const g = G.game;
+  const g = G.game, role = me()?.role, tc = g.codes?.[role];
   return h("div", { class: "top" },
     h("div", null, h("p", { class: "label" }, "Spiel"), h("h2", null, g.name)),
     h("div", { class: "btns", style: "align-items:center" },
-      h("span", { class: "pill" }, "Code ", h("strong", { class: "code" }, G.code)),
+      h("span", { class: "pill" }, tc ? `${roleName(role)}-Code ` : "Code ", h("strong", { class: "code" }, tc || G.code)),
       h("button", { class: "ghost", id: "copy", onclick: e => share(e.currentTarget) }, "Einladen"),
       h("a", { href: "#", class: "pill" }, "Verlassen")));
 }
 async function share(btn) {
-  const url = location.href.split("#")[0] + "#" + G.code;
-  try { if (navigator.share) { await navigator.share({ title: "Fahndung", text: `Mach mit bei „${G.game.name}“ – Code ${G.code}`, url }); return; } } catch { return; }
+  const tc = G.game.codes?.[me()?.role];
+  await shareLink(btn, tc ? "#/join/" + tc : "#" + G.code, tc ? `Mach mit bei „${G.game.name}“ – Code ${tc}` : `Mach mit bei „${G.game.name}“ – Code ${G.code}`);
+}
+async function shareLink(btn, hash, text) {
+  const url = location.href.split("#")[0] + hash, label = btn.textContent;
+  try { if (navigator.share) { await navigator.share({ title: "Fahndung", text, url }); return; } } catch { return; }
   try { await navigator.clipboard.writeText(url); btn.textContent = "Link kopiert"; } catch { btn.textContent = url; }
-  setTimeout(() => btn.textContent = "Einladen", 2000);
+  setTimeout(() => btn.textContent = label, 2000);
 }
 
 function build(key) {
   if (G.map) { G.map.remove(); G.map = null; G.layers = null; G.fitFor = null; }
   const app = $("#app"), g = G.game;
+  if (key === "join" && g.codes) {
+    const err = h("p", { class: "err", role: "alert" });
+    app.replaceChildren(h("div", { class: "panel", style: "max-width:560px" },
+      h("p", { class: "label" }, "Spiel"), h("h2", null, g.name),
+      h("p", { class: "muted" }, "Zum Mitspielen brauchst du den Code von der Spielleitung – den Jäger-Code oder den Gejagten-Code."),
+      h("form", { onsubmit: async e => {
+        e.preventDefault(); const f = new FormData(e.target), code = String(f.get("code")).trim().toUpperCase(), nick = String(f.get("nick")).trim();
+        if (!/^[A-Z0-9]{6}$/.test(code)) { err.textContent = "Ein Code hat 6 Zeichen."; return; }
+        if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
+        try { const x = await joinWithCode(code, nick); if (x) err.textContent = x; } catch (x) { console.error(x); err.textContent = "Beitreten hat nicht geklappt."; }
+      } },
+        h("div", { class: "fields" },
+          h("label", { class: "f" }, "Dein Code", h("input", { id: "jg-code", name: "code", class: "code", maxlength: "6", autocomplete: "off", autocapitalize: "characters", style: "text-transform:uppercase" })),
+          h("label", { class: "f" }, "Dein Spitzname", h("input", { id: "jg-nick", name: "nick", maxlength: "24", value: LS.get("fahndung.nick", "") }))),
+        h("div", { class: "btns" }, h("button", { type: "submit", class: "big" }, "Beitreten"), h("a", { href: "#", class: "pill" }, "Abbrechen"))),
+      err));
+    return;
+  }
   if (key === "join") {
     const err = h("p", { class: "err", role: "alert" });
     app.replaceChildren(h("div", { class: "panel", style: "max-width:560px" },
       h("p", { class: "label" }, "Einladung · Code ", h("span", { class: "code" }, G.code)),
       h("h2", null, g.name),
-      h("p", { class: "muted" }, `${g.durationMin / 60} Std. · ${g.headstartMin} Min. Vorsprung · Meldung alle ${g.intervalMin} Min.` + (g.status !== "lobby" ? " · läuft bereits" : "")),
+      h("p", { class: "muted" }, `${g.durationMin / 60} Std. · ${g.headstartMin} Min. Vorsprung · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.` + (g.status !== "lobby" ? " · läuft bereits" : "")),
       h("form", { onsubmit: async e => {
         e.preventDefault(); const f = new FormData(e.target); const nick = String(f.get("nick")).trim();
         if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
@@ -310,25 +490,27 @@ function build(key) {
   }
   const [status, role] = key.split("|");
   const roster = h("div", { class: "panel" }, h("h3", null, "Mitspieler"), h("ul", { class: "roster", id: "roster" }));
-  const feedPanel = h("div", { class: "panel" }, h("h3", null, "Protokoll"), h("ul", { class: "feed", id: "feed", "aria-live": "polite" }), chatForm(role));
+  const feedPanel = h("div", { class: "panel" }, h("h3", null, "Protokoll"), h("ul", { class: "feed", id: "feed", "aria-live": "polite" }), role === "lead" ? announceForm() : chatForm(role));
+  if (role === "lead" && (status === "lobby" || status === "running")) { buildLead(status, feedPanel); return; }
   const side = (...k) => h("div", { style: "display:flex;flex-direction:column;gap:20px;min-width:0" }, ...k);
 
   if (status === "lobby") {
-    const isHost = g.host === myId;
+    const isHost = g.host === myId && !g.codes;
     app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
       h("section", { class: "board" }, h("div", { class: "cap" }, "Aufstellung"),
         h("div", { class: "where" }, "Warten auf Abfahrt"),
-        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} Min. · ${g.jokers} Joker`)),
+        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.` + (role === "runner" ? ` · ${g.jokers}× Funkstille` : ""))),
       gpsBar(),
       h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
         h("div", { class: "panel" },
           h("h3", null, "Startklar?"),
           h("p", null, "Tippe auf „Einladen“ und schick den Link an alle Mitspieler. Alle sollten jetzt GPS einschalten und den Zugriff erlauben."),
-          role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
+          role === "runner" && NATIVE ? h("p", { class: "note" }, "Die App sendet euren Standort auch im Hintergrund und bei gesperrtem Bildschirm. Schließt sie nicht komplett (nicht aus der App-Übersicht wegwischen) und lasst GPS an.") : role === "runner" ? h("p", { class: "note" }, "Wichtig fürs gejagte Team: Lasst die App während der Jagd offen und das Display an. Im Hintergrund dürfen Browser kein GPS senden.") : null,
           h("p", { class: "note", id: "lobby-hint" }),
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
-        side(roster, feedPanel))));
+        side(roster, feedPanel)),
+      rulesPanel(role, true)));
     initMap(false);
     return;
   }
@@ -340,9 +522,10 @@ function build(key) {
       h("div", { class: "panel" },
         h("p", { class: "label" }, "Ergebnis"),
         h("p", { class: "result " + (caught ? "h" : "r") }, caught ? "Gefasst!" : "Entkommen!"),
-        h("p", null, caught ? `${nickOf(g.caughtBy)} hat das gejagte Team um ${clock(g.caughtAt)} Uhr gestellt.` : "Die Zeit ist abgelaufen. Das gejagte Team gewinnt."),
+        h("p", null, g.endedBy === "lead" ? `Die Spielleitung hat das Spiel um ${clock(g.endedAt)} Uhr beendet: ${caught ? "Die Jäger gewinnen." : "Die Gejagten gewinnen."}`
+          : caught ? `${nickOf(g.caughtBy)} hat das gejagte Team um ${clock(g.caughtAt)} Uhr gestellt.` : "Die Zeit ist abgelaufen. Das gejagte Team gewinnt."),
         h("div", { class: "stats" },
-          h("div", null, h("span", { class: "label" }, "Flucht dauerte"), h("span", { class: "v" }, dur((caught ? g.caughtAt : g.startedAt + g.durationMin * 60000) - g.startedAt))),
+          h("div", null, h("span", { class: "label" }, "Flucht dauerte"), h("span", { class: "v" }, dur(Math.min(g.endedAt || g.caughtAt || Infinity, g.caughtAt || Infinity, g.startedAt + g.durationMin * 60000) - g.startedAt))),
           h("div", null, h("span", { class: "label" }, "Meldungen"), h("span", { class: "v" }, reveals.length)),
           h("div", null, h("span", { class: "label" }, "Strecke (Luftlinie)"), h("span", { class: "v" }, fmtKm(routeKm(reveals)))))),
       h("div", { id: "map", class: "map" }),
@@ -357,8 +540,171 @@ function build(key) {
     h("div", { id: "claim" }),
     gpsBar(),
     h("div", { id: "map", class: "map" }),
-    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster))));
+    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster)),
+    rulesPanel(role, false)));
   initMap(false);
+}
+/* ---------- Spielleitung ---------- */
+function announceForm() {
+  return h("form", { onsubmit: async e => {
+    e.preventDefault(); const f = e.target.elements, text = f.msg.value.trim(); if (!text) return;
+    f.msg.value = ""; try { await addEvent({ type: "announce", to: f.to.value, text }); } catch (x) { console.error(x); f.msg.value = text; }
+  } },
+    h("label", { class: "f" }, "Durchsage",
+      h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+        h("select", { id: "ann-to", name: "to" }, h("option", { value: "all" }, "an alle"), h("option", { value: "hunter" }, "nur Jäger"), h("option", { value: "runner" }, "nur Gejagte")),
+        h("input", { id: "ann-msg", name: "msg", maxlength: "200", placeholder: "z. B. Noch 30 Minuten!", style: "flex:1;min-width:10rem" }),
+        h("button", { type: "submit", class: "ghost" }, "Senden"))));
+}
+const leadArmed = {};
+function arm(key, btn, label, fn) { // zweimal tippen zum Bestätigen
+  if (!leadArmed[key]) { leadArmed[key] = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { leadArmed[key] = false; btn.textContent = label; G.rosterSig = ""; update(); }, 4000); return; }
+  leadArmed[key] = false; fn();
+}
+async function regenCode(role, btn) {
+  btn.disabled = true;
+  try { const c = await createJoinCode(G.code, role); await db.doc("games/" + G.code).update({ codes: { ...G.game.codes, [role]: c } }); }
+  catch (x) { console.error(x); } btn.disabled = false;
+}
+async function leadEnd(huntersWin) {
+  try {
+    await db.doc("games/" + G.code).update({ status: huntersWin ? "caught" : "escaped", endedAt: Date.now(), endedBy: "lead", claim: null });
+    await addEvent({ type: huntersWin ? "caught" : "escaped", lead: true });
+  } catch (x) { console.error(x); }
+}
+function buildLead(status, feedPanel) {
+  const g = G.game, app = $("#app");
+  const codeBox = role => h("div", { class: "codebox " + role },
+    h("div", { class: "cap" }, role === "runner" ? "Code für die Gejagten" : "Code für die Jäger"),
+    h("div", { class: "code big", id: "code-" + role }, g.codes?.[role] || "–"),
+    h("div", { class: "btns" },
+      h("button", { class: "ghost", onclick: e => shareLink(e.currentTarget, "#/join/" + G.game.codes[role], `Du bist ${role === "runner" ? "gejagt" : "Jäger"} bei „${G.game.name}“ – Code ${G.game.codes[role]}`) }, "Teilen"),
+      h("button", { class: "ghost", onclick: e => arm("code-" + role, e.currentTarget, "Neuer Code", () => regenCode(role, e.currentTarget)) }, "Neuer Code")));
+  const newLead = LS.get("fahndung.newLead", null) === G.code;
+  if (newLead) LS.set("fahndung.newLead", null);
+  const leadLinkBtn = h("button", { class: newLead ? "" : "ghost", onclick: e => shareLink(e.currentTarget, `#/lead/${G.code}/${LS.get(leadKey(G.code), "")}`, `Spielleitung „${G.game.name}“`) }, "Spielleitungs-Link sichern");
+  const controls = h("div", { class: "panel lead" },
+    h("h3", null, "Spielleitung"),
+    newLead ? h("p", { class: "banner" }, "Wichtig: Sichere jetzt deinen Spielleitungs-Link (z. B. an dich selbst schicken). Nur damit kommst du auf einem anderen Gerät wieder als Spielleitung rein. Gib ihn niemandem weiter.") : null,
+    h("div", { class: "codes" }, codeBox("hunter"), codeBox("runner")),
+    h("p", { class: "note" }, "Schick jedem Team seinen Code oder Link. Mit „Neuer Code“ wird der alte ungültig; wer schon drin ist, bleibt drin."),
+    h("div", { class: "btns" }, leadLinkBtn),
+    status === "lobby"
+      ? h("div", null, h("p", { class: "note", id: "lobby-hint" }), h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")))
+      : h("div", null, h("p", { class: "label" }, "Spiel vorzeitig beenden"),
+          h("div", { class: "btns" },
+            h("button", { class: "hunt", onclick: e => arm("end-h", e.currentTarget, "Jäger gewinnen", () => leadEnd(true)) }, "Jäger gewinnen"),
+            h("button", { class: "run", onclick: e => arm("end-r", e.currentTarget, "Gejagte gewinnen", () => leadEnd(false)) }, "Gejagte gewinnen"))));
+  const roster = h("div", { class: "panel" }, h("h3", null, "Spieler"), h("ul", { class: "roster lead-roster", id: "roster" }));
+  G.rosterSig = "";
+  app.replaceChildren(h("div", { class: "wrap" },
+    h("div", { class: "top" },
+      h("div", null, h("p", { class: "label" }, "Spielleitung"), h("h2", null, g.name)),
+      h("div", { class: "btns", style: "align-items:center" }, h("span", { class: "pill" }, "Spiel ", h("strong", { class: "code" }, G.code)), h("a", { href: "#", class: "pill" }, "Verlassen"))),
+    h("section", { class: "board", id: "board" }),
+    h("div", { id: "claim" }),
+    h("div", { id: "map", class: "map" }),
+    h("div", { class: "grid" }, controls, h("div", { style: "display:flex;flex-direction:column;gap:20px;min-width:0" }, roster, feedPanel)),
+    rulesPanel("lead", false)));
+  initMap(false);
+}
+function renderLeadRoster() {
+  const el = $("#roster"); if (!el) return;
+  const now = Date.now();
+  const sig = G.players.map(p => p.id + p.role + p.nick + (p.pos ? Math.floor((now - p.pos.t) / 60000) : "x") + (p.live?.why || "")).join() + JSON.stringify(leadArmed);
+  if (sig === G.rosterSig) return; G.rosterSig = sig;
+  const sorted = [...G.players].sort((a, b) => (a.role > b.role ? -1 : 1) || a.nick.localeCompare(b.nick));
+  el.replaceChildren(...(sorted.length ? sorted.map(x => h("li", null,
+    h("span", { class: "tag " + x.role }, x.role === "runner" ? "Gejagt" : "Jäger"), h("span", { style: "flex:1;min-width:6rem" }, x.nick,
+      h("span", { class: "you" }, x.live ? ` · LIVE (${{ out: "außerhalb", peek: "Live-Blick", hot: "Heiß-Kalt" }[whyOf(x)]})` : x.pos ? ` · Standort ${ago(x.pos.t)}` : " · kein Standort")),
+    h("button", { class: "ghost small", onclick: async e => { e.currentTarget.disabled = true;
+      try { await db.doc(`games/${G.code}/players/${x.id}`).update({ role: x.role === "runner" ? "hunter" : "runner" }); } catch (y) { console.error(y); } } }, "Team wechseln"),
+    h("button", { class: "ghost small", onclick: e => arm("rm-" + x.id, e.currentTarget, "Entfernen", async () => {
+      try { await db.doc(`games/${G.code}/players/${x.id}`).delete(); } catch (y) { console.error(y); } }) }, leadArmed["rm-" + x.id] ? "Sicher? Nochmal tippen" : "Entfernen")))
+    : [h("li", { class: "muted" }, "Noch niemand beigetreten.")]));
+}
+function updateLead() {
+  const g = G.game, now = Date.now();
+  renderLeadRoster();
+  for (const r of ["hunter", "runner"]) { const c = $("#code-" + r); if (c && g.codes) c.textContent = g.codes[r]; }
+  const lh = $("#lobby-hint");
+  if (lh) { const r = G.players.filter(x => x.role === "runner").length, hu = G.players.length - r;
+    lh.textContent = !r ? "Noch keine Gejagten beigetreten." : !hu ? "Noch keine Jäger beigetreten." : `${r} gejagt, ${hu} Jäger. Bereit zum Start.`;
+    const sb = $("#start"); if (sb) sb.disabled = !r || !hu; }
+  renderFeed("lead");
+  const board = $("#board");
+  if (g.status !== "running") {
+    if (board) board.replaceChildren(h("div", { class: "cap" }, "Aufstellung"), h("div", { class: "where" }, "Warten auf Abfahrt"),
+      h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min. · ${g.jokers}× Funkstille`));
+    drawMap("lead"); return;
+  }
+  const ph = phase();
+  if (now >= ph.end && !g.claim) endGame();
+  if (board) {
+    const last = lastReveal();
+    const st = (used, left, name) => `${name}: ${!used ? "frei" : left ? "läuft " + dur(left) : "verbraucht"}`;
+    const kids = [h("div", { class: "row" },
+      h("div", null, h("div", { class: "cap" }, ph.hunting ? "Nächste Meldung in" : "Vorsprung endet in"), flaps(dur(ph.next - now), "big")),
+      h("div", null, h("div", { class: "cap" }, "Spielende in"), flaps(dur(ph.end - now), "mid")))];
+    if (ph.cur) kids.push(h("div", { class: "meta" }, `Takt: alle ${ph.cur.minutes} Min.`));
+    kids.push(h("div", null, h("div", { class: "cap" }, last ? `Letzte Meldung · ${clock(last.at)} Uhr · ${ago(last.at)}` : "Letzte Meldung"),
+      h("div", { class: "where" }, last ? last.place || fmtCoord(last) : "Noch keine")));
+    for (const x of G.players.filter(p => p.role === "runner")) {
+      const pos = x.live || x.pos, gl = goalLine();
+      kids.push(h("div", { class: "meta" }, `${x.nick}: `, !pos ? "kein Standort" : [`${x.live ? "LIVE" : "Standort"} ${ago(pos.t)}`,
+        FIELD.loaded ? (inField(pos) ? " · im Spielfeld" : " · AUSSERHALB") : "", gl ? ` · ${fmtKm(kmToLine(pos, gl.pts))} bis zum Ziel` : ""]));
+    }
+    kids.push(h("div", { class: "meta" }, "Joker Gejagte – ", `Funkstille: ${ph.jokersLeft}/${g.jokers} übrig · `,
+      st(borderPass(), borderLeft(now), "Grenzgänger"), " · ", st(radarPass(), radarLeft(now), "Radar")));
+    const pe = hjEvent("ping"), pingOpen = pe && !G.events.some(x => x.id === "pingrev") && now < pe.at + PING_ANSWER;
+    kids.push(h("div", { class: "meta" }, "Joker Jäger – ", `Sofortortung: ${!pe ? "frei" : pingOpen ? "wartet auf Meldung" : "verbraucht"} · `,
+      st(hjEvent("peek"), hjLeft("peek", now), "Live-Blick"), " · ", st(hjEvent("hot"), hjLeft("hot", now), "Heiß-Kalt")));
+    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - ph.grace)}`));
+    board.replaceChildren(...kids);
+  }
+  const claimBox = $("#claim");
+  if (claimBox) {
+    const c = g.claim;
+    if (!c) { claimBox.replaceChildren(); delete claimBox.dataset.sig; }
+    else if (claimBox.dataset.sig !== c.by + c.at) { claimBox.dataset.sig = c.by + c.at; buzz([300, 100, 300]);
+      claimBox.replaceChildren(h("div", { class: "panel hunter" },
+        h("h3", null, `${nickOf(c.by)} meldet: Gefasst!`), h("p", null, "Die Gejagten können bestätigen oder bestreiten. Als Spielleitung kannst du direkt entscheiden."),
+        h("div", { class: "btns" }, h("button", { class: "hunt", onclick: confirmCatch }, "Gefasst – Jäger gewinnen"), h("button", { class: "ghost", onclick: rejectCatch }, "Nicht gefasst – weiter")))); }
+  }
+  drawMap("lead");
+}
+
+/* ---------- Regeln & Joker (im Spiel, für beide Rollen) ---------- */
+function rulesPanel(role, open) {
+  const g = G.game, minIv = Math.min(MIN_IV, g.intervalMin), grace = g.graceMin || 5;
+  const li = (title, ...txt) => h("li", null, h("b", null, title), ...txt);
+  const sec = (title, ...items) => [h("h4", { class: "rules-h" }, title), h("ul", { class: "rules" }, ...items)];
+  const runnerJ = sec(role === "lead" ? "Joker der Gejagten" : "Eure Joker",
+    li(`Funkstille · ${g.jokers}×`, "Knopf „Joker ziehen“: Die nächste fällige GPS-Meldung fällt aus. Zieht ihr ihn, während eine Meldung fällig ist, fällt genau diese aus."),
+    li("Grenzgänger · 1×", "10 Minuten lang dürft ihr außerhalb des Spielfelds sein, ohne dass die Jäger euch live sehen. Wart ihr schon live sichtbar, endet der Live-Ping sofort – die Jäger sehen „Zurück im Feld“. Seid ihr nach 10 Minuten noch draußen, startet der Live-Ping wieder. Die normalen Takt-Meldungen laufen weiter."),
+    li("Radar · 1×", "Ihr seht einmalig die Standorte aller Jäger, 10 Minuten lang auf eurer Karte, mit Abstand und Richtung. Die Jäger-Apps schicken in den ersten 2 Minuten ihren aktuellen Standort nach; ist eine Jäger-App zu, seht ihr den zuletzt geteilten Standort mit Uhrzeit."));
+  const hunterJ = sec(role === "lead" ? "Joker der Jäger" : "Eure Joker",
+    li("Sofortortung · 1×", "Das Handy der Gejagten schickt sofort eine Extra-Meldung. Sie zählt nicht als Takt-Meldung. Ist die App der Gejagten gerade zu, wird sie bis 15 Minuten danach nachgeholt."),
+    li("Live-Blick · 3 Min. · 1×", "3 Minuten lang seht ihr den Standort der Gejagten live auf der Karte (Update etwa alle 10 Sekunden), mit Abstand und Link zu Maps."),
+    li("Heiß-Kalt · 5 Min. · 1×", "5 Minuten lang seht ihr nur, wie weit die Gejagten von euch weg sind – ohne Richtung und ohne Karte – und ob es wärmer 🔥 oder kälter ❄ wird. Dafür muss euer GPS an sein."));
+  return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
+    h("summary", null, h("h3", null, "Regeln & Joker")),
+    ...sec("Ablauf",
+      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds (rote Linie auf der Karte), nur mit Bus, Bahn oder zu Fuß.`),
+      li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
+      li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
+      li("Überfällig", `Kommt eine fällige Meldung nicht innerhalb von ${grace} Min. (bei kurzem Takt höchstens nach dem halben Takt), sehen alle „Meldung überfällig“. Die Meldung wird nachgeholt, sobald die App der Gejagten wieder offen ist und GPS hat.`),
+      li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen."),
+      role === "hunter" ? li("Jäger untereinander", "Ihr seht euch gegenseitig auf der Karte, wenn „Meine Position mit den anderen Jägern teilen“ an ist.") : null,
+      li("Zugriff", "Wer die Gejagten berührt, drückt „Gefasst!“. Die Gejagten bestätigen in ihrer App – oder bestreiten, dann geht die Jagd weiter."),
+      li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten."),
+      g.codes ? li("Spielleitung", "Die Spielleitung spielt nicht mit. Sie sieht alle Standorte und Joker live, kann Durchsagen schicken, einen Streit um „Gefasst!“ entscheiden und das Spiel beenden.") : null,
+      li("App offen lassen", NATIVE ? "Die App sendet auch im Hintergrund. Nicht komplett schließen (nicht wegwischen) und GPS anlassen." : "Im Browser gibt es kein GPS im Hintergrund: Lasst die App offen und das Display an, vor allem bei den Gejagten.")),
+    ...sec("Joker allgemein",
+      li("Ziehen", "Zweimal auf den Joker-Knopf tippen. Jeder Joker gilt für das ganze Team, nicht pro Person."),
+      li("Geheim", "Das andere Team weiß nicht, welche Joker ihr habt. Zieht ihr einen, sieht es im Protokoll nur „Joker gezogen.“ – nicht welcher, nicht von wem und nicht wie lange. Umgekehrt seht ihr bei dessen Jokern auch nur „Joker gezogen.“"),
+      li("Einer auf einmal", "Ihr könnt immer nur einen Joker gleichzeitig laufen haben. Der nächste geht erst, wenn der laufende vorbei ist." + (role === "hunter" ? " Eure Joker gehen erst nach dem Vorsprung." : ""))),
+    ...(role === "lead" ? [...runnerJ, ...hunterJ] : role === "hunter" ? hunterJ : runnerJ)); // Joker des anderen Teams bleiben geheim
 }
 function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != null); for (let i = 1; i < pts.length; i++) d += km(pts[i - 1], pts[i]); return d; }
 
@@ -459,7 +805,7 @@ const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></d
 let mapSig = "";
 function drawMap(role) {
   if (!G.map || !G.layers) return;
-  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => p.pos?.t || 0).join();
+  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0) + (p.live?.why || "")).join() + (radarLeft() > 0 ? "R" : "");
   if (sig === mapSig) return; mapSig = sig;
   G.layers.clearLayers();
   const pts = [];
@@ -475,14 +821,35 @@ function drawMap(role) {
   });
   // eigene Position
   if (GPS.fresh()) { L.marker([GPS.fix.lat, GPS.fix.lng], { icon: pin("me"), zIndexOffset: 1000 }).bindTooltip("Du").addTo(G.layers); pts.push([GPS.fix.lat, GPS.fix.lng]); }
+  // Radar-Joker: einmaliges Bild der Jäger (nur für die Gejagten)
+  if (role === "runner" && radarLeft() > 0) for (const x of radarHunters()) {
+    if (!x.pos) continue;
+    L.marker([x.pos.lat, x.pos.lng], { icon: pin("h") }).bindTooltip(`Radar · ${x.nick} · ${clock(x.pos.t)} Uhr`, { permanent: true, direction: "top", offset: [0, -10] }).addTo(G.layers);
+    pts.push([x.pos.lat, x.pos.lng]);
+  }
+  // Spielleitung: alle Spieler mit Standort
+  if (role === "lead") for (const p of G.players) {
+    if (!p.pos || (p.live && livesFor("lead").includes(p))) continue;
+    L.marker([p.pos.lat, p.pos.lng], { icon: pin(p.role === "runner" ? "run" : "hunt"), zIndexOffset: p.role === "runner" ? 1500 : 500 })
+      .bindTooltip(`${p.nick} · ${ago(p.pos.t)}`, { permanent: true, direction: "top", offset: [0, -10] }).addTo(G.layers);
+    pts.push([p.pos.lat, p.pos.lng]);
+  }
   // andere Jäger (nur für Jäger)
   if (role === "hunter") for (const p of G.players) {
     if (p.id === myId || p.role !== "hunter" || !p.pos || Date.now() - p.pos.t > 10 * 60000) continue;
     L.marker([p.pos.lat, p.pos.lng], { icon: pin("r") }).bindTooltip(`${p.nick} · ${ago(p.pos.t)}`).addTo(G.layers);
   }
-  // Ausschnitt nur anpassen, wenn eine neue Meldung kam
+  // Live-Position außerhalb des Spielfelds (für alle sichtbar)
+  const lives = livesFor(role);
+  for (const p of lives) {
+    const l = p.live;
+    if (l.acc) L.circle([l.lat, l.lng], { radius: Math.max(l.acc, 20), color: "#c42b2b", weight: 1, fillOpacity: .15 }).addTo(G.layers);
+    L.marker([l.lat, l.lng], { icon: pin("live"), zIndexOffset: 2000 }).bindTooltip(`${{ peek: "LIVE-BLICK", hot: "HEISS-KALT" }[whyOf(p)] || "LIVE"} · ${p.nick} · ${ago(l.t)}`, { permanent: role !== "runner", direction: "top", offset: [0, -10] }).addTo(G.layers);
+    if (role !== "runner") pts.push([l.lat, l.lng]);
+  }
+  // Ausschnitt nur anpassen, wenn eine neue Meldung kam oder ein Live-Ping beginnt
   const last = reveals.at(-1);
-  const fitKey = (last?.id || "none") + (pts.length);
+  const fitKey = (last?.id || "none") + (pts.length) + (lives.length ? "live" : "") + (role === "runner" && radarLeft() > 0 ? "radar" + radarHunters().filter(x => x.pos).length : "") + (role === "lead" ? "lead" + G.players.filter(p => p.pos).length : "");
   if (G.fitFor !== fitKey && pts.length && (last || !FIELD.loaded)) {
     G.fitFor = fitKey;
     if (pts.length === 1) G.map.setView(pts[0], 14); else G.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
@@ -524,12 +891,15 @@ function runnerPanel() {
       h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. ICE 578" })),
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
-        h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"))),
+        h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
+        h("button", { type: "button", class: "ghost", id: "r-border", onclick: useBorder }, "Grenzgänger ziehen"),
+        h("button", { type: "button", class: "ghost", id: "r-radar", onclick: useRadar }, "Radar ziehen")),
+      h("p", { class: "note", id: "r-jhint" })),
     err);
 }
 let jokerArmed = false;
 async function useJoker(e) {
-  const ph = phase(); if (!ph || ph.jokersLeft <= 0) return;
+  const ph = phase(); if (!ph || ph.jokersLeft <= 0 || activeJoker("runner")) return;
   const btn = e.currentTarget;
   if (!jokerArmed) { jokerArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { jokerArmed = false; update(); }, 4000); return; }
   jokerArmed = false; btn.disabled = true;
@@ -558,6 +928,10 @@ function hunterPanel() {
         btn.textContent = "Gefasst!"; update();
       } }, "Gefasst!")),
     h("p", { class: "note" }, "Erst drücken, wenn ihr das gejagte Team berührt habt. Es muss den Zugriff bestätigen."),
+    h("h3", null, "Joker"),
+    h("div", { class: "btns" }, ...Object.keys(HJ).map(k =>
+      h("button", { type: "button", class: "ghost", id: "hj-" + k, onclick: e => useHJoker(k, e.currentTarget) }, HJ[k].name))),
+    h("p", { class: "note", id: "h-jhint" }),
     err);
 }
 
@@ -580,9 +954,14 @@ async function startGame(e) {
 /* ---------- GPS-Ereignisse ---------- */
 function onFix() {
   const p = me();
+  // Gejagte: Position für die Spielleitung (die Jäger sehen sie in der App nicht)
+  if (G.game?.status === "running" && p?.role === "runner" && G.game.codes && Date.now() - GPS.lastShare > 30000) {
+    GPS.lastShare = Date.now();
+    updateMe({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+  }
   if (G.game?.status === "running" && p?.role === "hunter" && LS.get("fahndung.shareHunters", true) && Date.now() - GPS.lastShare > 30000) {
     GPS.lastShare = Date.now();
-    db.doc(`games/${G.code}/players/${myId}`).update({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+    updateMe({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
   }
   update();
 }
@@ -598,9 +977,140 @@ async function maybeAutoReveal(ph) {
   } catch (x) { console.error(x); autoTried.delete(k); }
 }
 
+/* Live-Ping: Ist das gejagte Team außerhalb des Spielfelds, schickt sein Handy alle LIVE_EVERY ms
+   den Standort ins eigene Spielerdokument (Feld "live"). Zurück im Feld wird "live" gelöscht.
+   Damit ungenaues GPS an der Grenze nicht ständig umschaltet, gilt man erst als draußen,
+   wenn man mehr als min(Genauigkeit, 50 m) jenseits der Grenze ist. */
+const LIVE_EVERY = 10000, LIVE_STALE = 60000;
+/* Grenzgänger-Joker: einmal pro Spiel 10 Min. ohne Live-Ping außerhalb des Spielfelds. */
+const BORDER_MS = 10 * 60000;
+const borderPass = () => G.events.find(e => e.type === "border") || null;
+const borderLeft = (now = Date.now()) => { const b = borderPass(); return b ? Math.max(0, b.at + BORDER_MS - now) : 0; };
+const liveState = { busy: false, lastSent: 0 }; // why: lokal bekannter Zustand (der Listener kann im Hintergrund hinterherhinken)
+function isOut(fix) { return FIELD.loaded && !inField(fix) && kmToEdge(fix) * 1000 > Math.min(fix.acc || 0, 50); }
+/* Jäger-Joker: je einmal pro Spiel für alle Jäger. */
+const HJ = { ping: { name: "Sofortortung", ms: 0 }, peek: { name: "Live-Blick", ms: 3 * 60000 }, hot: { name: "Heiß-Kalt", ms: 5 * 60000 } };
+const PING_ANSWER = 15 * 60000;
+const hjEvent = k => G.events.find(e => e.id === "hj_" + k) || null;
+const hjLeft = (k, now = Date.now()) => { const e = hjEvent(k); return e ? Math.max(0, e.at + HJ[k].ms - now) : 0; };
+const hjArmed = {};
+/* Pro Team läuft immer nur ein Joker gleichzeitig. Liefert den laufenden Joker des Teams oder null. */
+function activeJoker(role, now = Date.now()) {
+  if (role === "runner") {
+    if (borderLeft(now)) return { name: "Grenzgänger", left: borderLeft(now) };
+    if (radarLeft(now)) return { name: "Radar", left: radarLeft(now) };
+  } else {
+    const pe = hjEvent("ping");
+    if (pe && now < pe.at + PING_ANSWER && !G.events.some(x => x.id === "pingrev")) return { name: "Sofortortung", left: pe.at + PING_ANSWER - now };
+    for (const k of ["peek", "hot"]) if (hjLeft(k, now)) return { name: HJ[k].name, left: hjLeft(k, now) };
+  }
+  return null;
+}
+async function useHJoker(k, btn) {
+  const ph = phase(); if (hjEvent(k) || !ph?.hunting || activeJoker("hunter")) return;
+  if (!hjArmed[k]) { hjArmed[k] = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { hjArmed[k] = false; update(); }, 4000); return; }
+  hjArmed[k] = false; btn.disabled = true;
+  try { await setEvent("hj_" + k, { type: "hjoker", kind: k }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
+let pingTried = false;
+async function pingAnswer() { // läuft auf den Handys der Gejagten
+  const e = hjEvent("ping");
+  if (!e || pingTried || !GPS.fresh() || Date.now() > e.at + PING_ANSWER || G.events.some(x => x.id === "pingrev")) return;
+  pingTried = true; const fix = { ...GPS.fix };
+  try {
+    const place = await placeName(fix);
+    if (G.events.some(x => x.id === "pingrev")) return;
+    await setEvent("pingrev", { type: "reveal", slot: null, ping: true, place, lat: fix.lat, lng: fix.lng, acc: fix.acc, mode: $("#r-mode")?.value || LS.get("fahndung.mode", ""), dir: "", note: "", auto: true });
+  } catch (x) { console.error(x); pingTried = false; }
+}
+
+/* Live-Standort der Gejagten im Feld "live" (mit why):
+   "out"  – außerhalb des Spielfelds (alle sehen es, mit Protokolleintrag)
+   "peek" – Live-Blick-Joker der Jäger (nur Jäger sehen die Position)
+   "hot"  – Heiß-Kalt-Joker (Jäger sehen nur den Abstand) */
+async function liveTick() {
+  const p = me();
+  if (G.game?.status !== "running" || p?.role !== "runner" || !GPS.fresh(30000) || liveState.busy) return;
+  const fix = GPS.fix, now = Date.now();
+  const cur = liveState.why !== undefined ? liveState.why : p.live ? (p.live.why || "out") : null;
+  const out = isOut(fix) || (cur === "out" && !inField(fix)); // Hysterese an der Grenze
+  const want = out && !borderLeft(now) ? "out" : hjLeft("peek", now) ? "peek" : hjLeft("hot", now) ? "hot" : null;
+  if (want === cur && (!want || now - liveState.lastSent < LIVE_EVERY)) return;
+  liveState.busy = true;
+  try {
+    if (want) {
+      liveState.lastSent = now;
+      const since = want === cur ? (p.live?.since || liveState.since || now) : now;
+      await updateMe({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since, why: want } });
+      liveState.why = want; liveState.since = since;
+      if (want === "out" && cur !== "out") { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
+      // Grenzgänger: für die Jäger sieht das Ende des Live-Pings aus wie „Zurück im Feld“.
+      else if (cur === "out") await addEvent({ type: "in", ...(borderLeft(now) ? { masked: true } : {}) });
+    } else {
+      await updateMe({ live: null }); liveState.why = null; liveState.lastSent = 0;
+      if (cur === "out") await addEvent({ type: "in", ...(borderLeft(now) ? { masked: true } : {}) });
+    }
+  } catch (x) { console.error(x); }
+  finally { liveState.busy = false; }
+}
+const whyOf = x => x.live?.why || "out";
+// Alle Live-Standorte; einen veralteten "out"-Eintrag blendet ein laufender Grenzgänger aus.
+const liveRunners = () => G.game?.status === "running" ? G.players.filter(x => x.role === "runner" && x.live && !(whyOf(x) === "out" && borderLeft())) : [];
+// Was darf diese Rolle sehen? Gejagte: nur "out". Jäger: Position bei "out" und "peek", bei "hot" nur den Abstand.
+const livesFor = role => liveRunners().filter(x => role === "lead" || whyOf(x) === "out" || (role === "hunter" && whyOf(x) === "peek"));
+/* Radar-Joker: einmal pro Spiel ein einmaliger Ping mit den Standorten aller Jäger.
+   Beim Ziehen werden die zuletzt geteilten Jägerpositionen gespeichert. Jede Jäger-App, die den Joker
+   sieht, schickt einmal ihren aktuellen GPS-Standort hinterher (Ereignis "radarpos_<id>"), aber nur
+   in den ersten RADAR_ANSWER ms – danach bleibt das Bild eingefroren. */
+const RADAR_SHOW = 10 * 60000, RADAR_ANSWER = 2 * 60000;
+const radarPass = () => G.events.find(e => e.type === "radar") || null;
+const radarLeft = (now = Date.now()) => { const r = radarPass(); return r ? Math.max(0, r.at + RADAR_SHOW - now) : 0; };
+function radarHunters() {
+  const r = radarPass(); if (!r) return [];
+  const ids = new Set([...(r.hunters || []).map(x => x.id), ...G.players.filter(p => p.role === "hunter").map(p => p.id)]);
+  return [...ids].map(id => {
+    const ans = G.events.find(e => e.type === "radarpos" && e.by === id && e.at <= r.at + RADAR_ANSWER);
+    const old = (r.hunters || []).find(x => x.id === id);
+    const pos = ans ? { lat: ans.lat, lng: ans.lng, acc: ans.acc, t: ans.at } : old?.lat != null ? old : null;
+    return { id, nick: nickOf(id) !== "Jemand" ? nickOf(id) : old?.nick || "Jäger", pos };
+  });
+}
+const compass = (a, b) => { const r = x => x * Math.PI / 180, y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat)),
+  x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
+  return ["N", "NO", "O", "SO", "S", "SW", "W", "NW"][Math.round(((Math.atan2(y, x) * 180 / Math.PI + 360) % 360) / 45) % 8]; };
+let radarArmed = false;
+async function useRadar(e) {
+  if (radarPass() || G.game?.status !== "running" || activeJoker("runner")) return;
+  const btn = e.currentTarget;
+  if (!radarArmed) { radarArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { radarArmed = false; update(); }, 4000); return; }
+  radarArmed = false; btn.disabled = true;
+  const hunters = G.players.filter(p => p.role === "hunter").map(p => ({ id: p.id, nick: p.nick, ...(p.pos ? { lat: p.pos.lat, lng: p.pos.lng, acc: p.pos.acc, t: p.pos.t } : {}) }));
+  try { await setEvent("radar", { type: "radar", hunters }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
+let radarAnswered = false;
+function radarAnswer() { // läuft auf den Jäger-Handys
+  const r = radarPass();
+  if (!r || radarAnswered || Date.now() > r.at + RADAR_ANSWER || !GPS.fresh()) return;
+  if (G.events.some(e => e.id === "radarpos_" + myId)) { radarAnswered = true; return; }
+  radarAnswered = true;
+  setEvent("radarpos_" + myId, { type: "radarpos", lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc }).catch(x => { console.error(x); radarAnswered = false; });
+}
+let borderArmed = false;
+async function useBorder(e) {
+  if (borderPass() || G.game?.status !== "running" || activeJoker("runner")) return;
+  const btn = e.currentTarget;
+  if (!borderArmed) { borderArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { borderArmed = false; update(); }, 4000); return; }
+  borderArmed = false; btn.disabled = true;
+  try { await setEvent("border", { type: "border" }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
+
 /* ---------- Live-Aktualisierung ---------- */
 function update() {
   renderGps();
+  if (isLead() && G.game) return updateLead();
   const g = G.game, p = me(); if (!g || !p) return;
   const role = p.role;
   const roster = $("#roster");
@@ -615,7 +1125,9 @@ function update() {
   if (g.status !== "running") { drawMap(role); return; }
   const ph = phase(), now = Date.now();
   if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
-  if (role === "runner") maybeAutoReveal(ph);
+  if (role === "runner") { maybeAutoReveal(ph); pingAnswer(); liveTick(); } else radarAnswer();
+  const lives = livesFor(role);
+  if (role === "hunter") { const sig = lives.filter(x => whyOf(x) === "out").map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
 
   const board = $("#board");
   if (board) {
@@ -623,6 +1135,8 @@ function update() {
     const kids = [h("div", { class: "row" },
       h("div", null, h("div", { class: "cap" }, ph.hunting ? "Nächste Meldung in" : "Vorsprung endet in"), flaps(dur(ph.next - now), "big")),
       h("div", null, h("div", { class: "cap" }, "Spielende in"), flaps(dur(ph.end - now), "mid")))];
+    if (ph.cur) kids.push(h("div", { class: "meta" }, `Takt: alle ${ph.cur.minutes} Min.` +
+      (ph.cur.minutes <= Math.min(MIN_IV, g.intervalMin) ? " (schnellster Takt)" : ph.cur.reason === "goal" ? " · schneller wegen Zielnähe" : ph.cur.minutes < g.intervalMin ? " · schneller wegen Spielzeit" : "")));
     if (last) {
       const meta = [last.mode, last.dir, last.note, last.acc ? `±${last.acc} m` : null, last.auto ? "GPS automatisch" : "von Hand"].filter(Boolean).join(" · ");
       const dist = role === "hunter" && last.lat != null && GPS.fresh() ? km(GPS.fix, last) : null;
@@ -632,14 +1146,65 @@ function update() {
         dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
         h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    const ann = [...G.events].reverse().find(e => e.type === "announce" && (e.to === "all" || e.to === role));
+    if (ann && now - ann.at < 10 * 60000) kids.push(h("div", { class: "live-box" }, h("div", { class: "cap" }, `📢 Spielleitung · ${clock(ann.at)} Uhr`), h("div", { class: "meta" }, ann.text)));
+    const rl = radarLeft(now);
+    if (rl > 0 && role === "runner") {
+      const me_ = GPS.fresh() ? GPS.fix : lastReveal()?.lat != null ? lastReveal() : null;
+      kids.push(h("div", { class: "live-box" },
+        h("div", { class: "cap" }, `Radar · Jäger-Standorte · noch ${dur(rl)} sichtbar`),
+        ...radarHunters().map(x => h("div", { class: "meta" }, `${x.nick}: `, !x.pos ? "kein Standort" :
+          [me_ ? `${fmtKm(km(me_, x.pos))} Richtung ${compass(me_, x.pos)}` : fmtCoord(x.pos), ` · Stand ${clock(x.pos.t)} Uhr`]))));
+    }
+    const bl = borderLeft(now);
+    if (bl > 0 && role === "runner") kids.push(h("div", { class: "live-box" },
+      h("div", { class: "alert" }, `GRENZGÄNGER aktiv: noch ${dur(bl)} – so lange sehen euch die Jäger nicht live.`),
+      h("div", { class: "meta" }, "Die Jäger sehen nur „Joker gezogen“, nicht welcher. Seid ihr danach noch draußen, startet der Live-Ping sofort wieder.")));
+    if (role === "hunter") {
+      const pe = hjEvent("ping");
+      if (pe && now < pe.at + PING_ANSWER && !G.events.some(x => x.id === "pingrev"))
+        kids.push(h("div", { class: "meta" }, "Sofortortung: warte auf den Standort der Gejagten … (ihre App muss offen sein)"));
+      // Heiß-Kalt nutzt jeden Live-Standort (auch wenn gleichzeitig Live-Blick läuft oder das Team draußen ist).
+      const anyLive = liveRunners(), posLive = anyLive.filter(x => whyOf(x) !== "hot");
+      if (hjLeft("peek", now) && !posLive.length) kids.push(h("div", { class: "meta" }, `Live-Blick läuft noch ${dur(hjLeft("peek", now))} – warte auf Signal der Gejagten …`));
+      if (hjLeft("hot", now) && !anyLive.length) kids.push(h("div", { class: "meta" }, `Heiß-Kalt läuft noch ${dur(hjLeft("hot", now))} – warte auf Signal der Gejagten …`));
+      for (const x of hjLeft("hot", now) ? anyLive : []) {
+        const d = GPS.fresh() ? km(GPS.fix, x.live) : null, prev = G.hotPrev?.[x.id];
+        if (d != null && (!prev || prev.t !== x.live.t)) G.hotPrev = { ...G.hotPrev, [x.id]: { t: x.live.t, d, last: prev?.d } };
+        const ref = G.hotPrev?.[x.id], diff = ref?.last != null ? ref.d - ref.last : null;
+        const trend = diff == null ? "" : diff < -0.03 ? "wärmer 🔥" : diff > 0.03 ? "kälter ❄" : "gleich";
+        kids.push(h("div", { class: "live-box" },
+          h("div", { class: "cap" }, `Heiß-Kalt · ${x.nick} · noch ${dur(hjLeft("hot", now))}`),
+          d == null ? h("div", { class: "meta" }, "Schalte dein GPS ein, um den Abstand zu sehen.")
+            : h("div", { class: "where" }, fmtKm(d), trend ? h("span", { class: "dist" }, "  " + trend) : null),
+          now - x.live.t > LIVE_STALE ? h("div", { class: "meta" }, `⚠ letztes Signal ${ago(x.live.t)}`) : null));
+      }
+    }
+    for (const x of lives) {
+      const lv = x.live, stale = now - lv.t > LIVE_STALE;
+      const dist = role === "hunter" && GPS.fresh() ? km(GPS.fix, lv) : null;
+      if (whyOf(x) === "peek") { kids.push(h("div", { class: "live-box" },
+        h("div", { class: "alert" }, `LIVE-BLICK: ${x.nick} – noch ${dur(hjLeft("peek", now))} live`),
+        h("div", { class: "meta" }, stale ? `⚠ letztes Signal ${ago(lv.t)}` : `aktualisiert ${ago(lv.t)}`,
+          dist != null ? ` · ${fmtKm(dist)} Luftlinie von dir` : null,
+          [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${lv.lat},${lv.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")]))); continue; }
+      kids.push(h("div", { class: "live-box" },
+        h("div", { class: "alert" }, role === "hunter"
+          ? `LIVE: ${x.nick} ist AUSSERHALB des Spielfelds – Standort live, bis das Team zurück ist`
+          : "LIVE: Ihr seid außerhalb des Spielfelds. Die Jäger sehen euch live, bis ihr wieder drin seid."),
+        h("div", { class: "meta" }, `Seit ${dur(now - lv.since)} draußen · ${fmtKm(kmToEdge(lv))} bis zur Grenze`,
+          stale ? ` · ⚠ letztes Signal ${ago(lv.t)}` : ` · aktualisiert ${ago(lv.t)}`,
+          dist != null ? ` · ${fmtKm(dist)} Luftlinie von dir` : null,
+          role === "hunter" ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${lv.lat},${lv.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
+    }
     if (last?.lat != null && !inField(last)) kids.push(h("div", { class: "alert" }, "Letzte Meldung liegt AUSSERHALB des Spielfelds!"));
     if (role === "runner" && GPS.fresh() && FIELD.loaded) {
       const here = GPS.fix, out = !inField(here), gl = goalLine();
-      if (out) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
+      if (out && !me()?.live && !bl) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
       else if (kmToEdge(here) < 0.3) kids.push(h("div", { class: "meta" }, `Nur noch ${fmtKm(kmToEdge(here))} bis zur Spielfeldgrenze.`));
       if (gl) kids.push(h("div", { class: "dist" }, `${fmtKm(kmToLine(here, gl.pts))} bis zum Ziel (${gl.name.replace(/^ziel:?\s*/i, "")})`));
     }
-    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - g.graceMin * 60000)}`));
+    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - ph.grace)}`));
     else if (ph.due) kids.push(h("div", { class: "alert" }, role === "runner" ? (GPS.fresh() ? "Sende Standort …" : "Meldung fällig – GPS einschalten oder von Hand melden!") : "Meldung fällig – gleich wissen wir mehr."));
     board.replaceChildren(...kids);
   }
@@ -660,11 +1225,22 @@ function update() {
     rh.textContent = (!ph.hunting ? `Euer Vorsprung läuft. Die erste Meldung geht um ${clock(ph.first)} Uhr automatisch raus.`
       : ph.due ? `Meldung fällig seit ${clock(ph.slotStart)} Uhr.`
       : `Meldung für diesen Takt ist raus. Nächste automatisch um ${clock(ph.next)} Uhr.`) + gpsNote;
-    const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0; }
+    const aj = activeJoker("runner", now);
+    const rb = $("#r-radar"); if (rb && !radarArmed) { const r = radarPass();
+      rb.textContent = !r ? "Radar ziehen (Jäger einmal orten)" : radarLeft(now) > 0 ? `Radar · sichtbar noch ${dur(radarLeft(now))}` : "Radar verbraucht"; rb.disabled = !!r || !!aj; }
+    const bb = $("#r-border"); if (bb && !borderArmed) { const b = borderPass();
+      bb.textContent = !b ? "Grenzgänger ziehen (10 Min. ohne Live-Ping)" : borderLeft(now) > 0 ? `Grenzgänger läuft · ${dur(borderLeft(now))}` : "Grenzgänger verbraucht"; bb.disabled = !!b || !!aj; }
+    const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0 || !!aj; }
+    const jh = $("#r-jhint"); if (jh) jh.textContent = aj ? `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.` : "";
   }
   const hh = $("#h-hint");
   if (hh) { hh.textContent = ph.hunting ? `Die Jagd läuft. Nächste Meldung um ${clock(ph.next)} Uhr.` : `Ihr dürft um ${clock(ph.first)} Uhr losfahren.`;
-    const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting; }
+    const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting;
+    const desc = { ping: "sofort eine Meldung", peek: "3 Min. live", hot: "5 Min. Abstand" }, aj = activeJoker("hunter", now);
+    for (const k of Object.keys(HJ)) { const b = $("#hj-" + k); if (!b || hjArmed[k]) continue; const e = hjEvent(k), left = hjLeft(k, now);
+      b.textContent = !e ? `${HJ[k].name} (${desc[k]})` : left ? `${HJ[k].name} läuft · ${dur(left)}` : `${HJ[k].name} verbraucht`;
+      b.disabled = !!e || !ph.hunting || !!aj; }
+    const jh = $("#h-jhint"); if (jh) jh.textContent = aj ? `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.` : "Jeder Joker einmal pro Spiel für alle Jäger zusammen. Die Gejagten sehen nur „Joker gezogen“."; }
   drawMap(role);
 }
 let ending = false;
@@ -677,20 +1253,30 @@ async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true
 let feedSig = "";
 function renderFeed(role) {
   const feed = $("#feed"); if (!feed) return;
-  const vis = G.events.filter(e => e.type !== "msg" || e.team === role);
+  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role || role === "lead") && (e.type !== "announce" || role === "lead" || e.to === "all" || e.to === role) && e.type !== "radarpos");
   const sig = role + vis.map(e => e.id + e.at).join() + G.players.length;
   if (sig === feedSig && feed.childElementCount) return; feedSig = sig;
   const line = e => {
     const who = nickOf(e.by);
+    // Jäger sehen bei Jokern nur „Joker gezogen“ – keine Art, keinen Namen, keine Dauer.
+    if (role === "hunter" && (e.type === "joker" || e.type === "border" || e.type === "radar")) return ["sys", "Joker", "Joker gezogen."];
+    if (role === "runner" && e.type === "hjoker") return ["sys", "Joker", "Joker gezogen."];
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
-      case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
-      case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
+      case "hjoker": return ["sys", HJ[e.kind]?.name || "Joker", `${who} hat ${HJ[e.kind]?.name || "einen Joker"} gezogen` + (e.kind === "ping" ? ": Die Gejagten melden sich sofort." : e.kind === "peek" ? `: Live-Standort bis ${clock(e.at + HJ.peek.ms)} Uhr.` : e.kind === "hot" ? `: Abstand bis ${clock(e.at + HJ.hot.ms)} Uhr.` : ".") + " Die Gejagten sehen nur „Joker gezogen“."];
+      case "reveal": return ["reveal", e.ping && role !== "runner" ? "Sofortortung" : e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
+      case "out": return ["claim", "Spielfeld verlassen", `${who} ist außerhalb des Spielfelds. Standort ist jetzt live für alle Jäger.`];
+      case "announce": return ["claim", "📢 Spielleitung", e.text + (role === "lead" ? ` (an ${e.to === "all" ? "alle" : roleName(e.to)})` : "")];
+      case "in": return e.masked && (role === "runner" || role === "lead") ? ["sys", "Live aus", "Grenzgänger: Live-Standort aus. Die Jäger sehen „Zurück im Feld“."]
+        : ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
+      case "border": return ["sys", "Grenzgänger", `${who} hat den Grenzgänger gezogen: 10 Min. kein Live-Standort außerhalb des Spielfelds (bis ${clock(e.at + BORDER_MS)} Uhr). Die Jäger sehen nur „Joker gezogen“.`];
+      case "radar": return ["sys", "Radar", `${who} hat das Radar gezogen: Standorte der Jäger 10 Min. auf eurer Karte (bis ${clock(e.at + RADAR_SHOW)} Uhr). Die Jäger sehen nur „Joker gezogen“.`];
+      case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus. Die Jäger sehen nur „Joker gezogen“.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
-      case "caught": return ["caught", "Gefasst", `${nickOf(e.target)} hat das Team gestellt.`];
-      case "escaped": return ["reveal", "Entkommen", "Zeit abgelaufen. Flucht geglückt."];
-      case "msg": return ["", who, e.text];
+      case "caught": return ["caught", "Gefasst", e.lead ? "Die Spielleitung hat das Spiel beendet: Die Jäger gewinnen." : `${nickOf(e.target)} hat das Team gestellt.`];
+      case "escaped": return ["reveal", "Entkommen", e.lead ? "Die Spielleitung hat das Spiel beendet: Die Gejagten gewinnen." : "Zeit abgelaufen. Flucht geglückt."];
+      case "msg": return ["", role === "lead" ? `[${roleName(e.team)}] ${who}` : who, e.text];
       default: return ["sys", String(e.type), ""];
     }
   };
