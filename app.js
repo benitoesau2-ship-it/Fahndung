@@ -195,6 +195,7 @@ function renderHome() {
       h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
+      h("li", null, h("b", null, "Grenzgänger"), "Einmal pro Spiel darf das gejagte Team 10 Minuten außerhalb des Spielfelds sein, ohne dass die Jäger es live sehen."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -559,7 +560,8 @@ function runnerPanel() {
       h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. ICE 578" })),
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
-        h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"))),
+        h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
+        h("button", { type: "button", class: "ghost", id: "r-border", onclick: useBorder }, "Grenzgänger ziehen"))),
     err);
 }
 let jokerArmed = false;
@@ -638,6 +640,10 @@ async function maybeAutoReveal(ph) {
    Damit ungenaues GPS an der Grenze nicht ständig umschaltet, gilt man erst als draußen,
    wenn man mehr als min(Genauigkeit, 50 m) jenseits der Grenze ist. */
 const LIVE_EVERY = 10000, LIVE_STALE = 60000;
+/* Grenzgänger-Joker: einmal pro Spiel 10 Min. ohne Live-Ping außerhalb des Spielfelds. */
+const BORDER_MS = 10 * 60000;
+const borderPass = () => G.events.find(e => e.type === "border") || null;
+const borderLeft = (now = Date.now()) => { const b = borderPass(); return b ? Math.max(0, b.at + BORDER_MS - now) : 0; };
 const liveState = { busy: false, lastSent: 0 };
 function isOut(fix) { return FIELD.loaded && !inField(fix) && kmToEdge(fix) * 1000 > Math.min(fix.acc || 0, 50); }
 async function liveTick() {
@@ -647,7 +653,8 @@ async function liveTick() {
   const ref = db.doc(`games/${G.code}/players/${myId}`);
   liveState.busy = true;
   try {
-    if (out && (!on || now - liveState.lastSent >= LIVE_EVERY)) {
+    if (borderLeft(now) > 0) { if (on) { await ref.update({ live: null }); liveState.lastSent = 0; } }
+    else if (out && (!on || now - liveState.lastSent >= LIVE_EVERY)) {
       liveState.lastSent = now;
       await ref.update({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since: p.live?.since || now } });
       if (!on) { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
@@ -659,7 +666,16 @@ async function liveTick() {
   } catch (x) { console.error(x); }
   finally { liveState.busy = false; }
 }
-const liveRunners = () => G.game?.status === "running" ? G.players.filter(x => x.role === "runner" && x.live) : [];
+const liveRunners = () => G.game?.status === "running" && !borderLeft() ? G.players.filter(x => x.role === "runner" && x.live) : [];
+let borderArmed = false;
+async function useBorder(e) {
+  if (borderPass() || G.game?.status !== "running") return;
+  const btn = e.currentTarget;
+  if (!borderArmed) { borderArmed = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { borderArmed = false; update(); }, 4000); return; }
+  borderArmed = false; btn.disabled = true;
+  try { await setEvent("border", { type: "border" }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
 
 /* ---------- Live-Aktualisierung ---------- */
 function update() {
@@ -699,6 +715,12 @@ function update() {
         dist != null ? h("div", { class: "dist" }, `${fmtKm(dist)} Luftlinie von dir`) : null,
         h("div", { class: "meta" }, meta, last.lat != null ? [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")] : null)));
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
+    const bl = borderLeft(now);
+    if (bl > 0) kids.push(h("div", { class: "live-box" },
+      h("div", { class: role === "runner" ? "alert" : "meta" }, role === "runner"
+        ? `GRENZGÄNGER aktiv: noch ${dur(bl)} – so lange sehen euch die Jäger nicht live.`
+        : `Grenzgänger-Joker aktiv: noch ${dur(bl)} kein Live-Standort, auch wenn das Team außerhalb ist.`),
+      role === "runner" ? h("div", { class: "meta" }, "Seid ihr danach noch draußen, startet der Live-Ping sofort wieder.") : null));
     for (const x of lives) {
       const lv = x.live, stale = now - lv.t > LIVE_STALE;
       const dist = role === "hunter" && GPS.fresh() ? km(GPS.fix, lv) : null;
@@ -714,7 +736,7 @@ function update() {
     if (last?.lat != null && !inField(last)) kids.push(h("div", { class: "alert" }, "Letzte Meldung liegt AUSSERHALB des Spielfelds!"));
     if (role === "runner" && GPS.fresh() && FIELD.loaded) {
       const here = GPS.fix, out = !inField(here), gl = goalLine();
-      if (out && !me()?.live) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
+      if (out && !me()?.live && !bl) kids.push(h("div", { class: "alert" }, "Achtung: Ihr seid gerade AUSSERHALB des Spielfelds!"));
       else if (kmToEdge(here) < 0.3) kids.push(h("div", { class: "meta" }, `Nur noch ${fmtKm(kmToEdge(here))} bis zur Spielfeldgrenze.`));
       if (gl) kids.push(h("div", { class: "dist" }, `${fmtKm(kmToLine(here, gl.pts))} bis zum Ziel (${gl.name.replace(/^ziel:?\s*/i, "")})`));
     }
@@ -739,6 +761,8 @@ function update() {
     rh.textContent = (!ph.hunting ? `Euer Vorsprung läuft. Die erste Meldung geht um ${clock(ph.first)} Uhr automatisch raus.`
       : ph.due ? `Meldung fällig seit ${clock(ph.slotStart)} Uhr.`
       : `Meldung für diesen Takt ist raus. Nächste automatisch um ${clock(ph.next)} Uhr.`) + gpsNote;
+    const bb = $("#r-border"); if (bb && !borderArmed) { const b = borderPass();
+      bb.textContent = !b ? "Grenzgänger ziehen (10 Min. ohne Live-Ping)" : borderLeft(now) > 0 ? `Grenzgänger läuft · ${dur(borderLeft(now))}` : "Grenzgänger verbraucht"; bb.disabled = !!b; }
     const jb = $("#r-joker"); if (jb && !jokerArmed) { jb.textContent = `Joker ziehen (${ph.jokersLeft} übrig)`; jb.disabled = ph.jokersLeft <= 0; }
   }
   const hh = $("#h-hint");
@@ -766,6 +790,7 @@ function renderFeed(role) {
       case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
       case "out": return ["claim", "Spielfeld verlassen", `${who} ist außerhalb des Spielfelds. Standort ist jetzt live für alle Jäger.`];
       case "in": return ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
+      case "border": return ["sys", "Grenzgänger", `${who} hat den Grenzgänger gezogen: 10 Min. kein Live-Standort außerhalb des Spielfelds (bis ${clock(e.at + BORDER_MS)} Uhr).`];
       case "joker": return ["sys", "Joker", `${who} hat einen Joker gezogen. Eine Meldung fällt aus.`];
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
