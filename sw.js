@@ -1,14 +1,14 @@
 // Minimaler Service Worker: macht die App installierbar und hält die App-Dateien
 // für schlechtes Netz im Zug vor. Spieldaten kommen immer live aus Firebase.
-const CACHE = "fahndung-v15";
+const CACHE = "fahndung-v16";
 const FILES = ["./", "index.html", "style.css", "app.js", "config.js", "icon.svg", "manifest.webmanifest", "spielfeld.kml",
   "leaflet.js", "leaflet.css", "firebase-app.js", "firebase-firestore.js"];
-self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
-  // Netz zuerst, Cache als Rückfall
-  e.respondWith(fetch(e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
+  // Netz zuerst (am Browser-Cache vorbei, damit Updates sofort ankommen), Cache nur als Rückfall ohne Netz
+  e.respondWith(fetch(e.request, { cache: "no-cache" }).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
     .catch(() => caches.match(e.request)));
 });
