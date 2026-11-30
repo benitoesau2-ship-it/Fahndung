@@ -6,7 +6,8 @@ Das Handy des gejagten Teams schickt automatisch seinen GPS-Standort an alle Jä
 **Funktionen:** Spielcode und Einladungslink, Vorsprung, automatische GPS-Meldungen mit Ortsnamen,
 Karte mit Fluchtspur, Entfernungsanzeige für Jäger, geteilte Jägerpositionen, Joker, Team-Chats,
 „Gefasst!“ mit Bestätigung, Live-Standort für die Jäger, solange das gejagte Team außerhalb des Spielfelds ist,
-Grenzgänger-Joker (einmal 10 Min. außerhalb ohne Live-Ping), Radar-Joker (einmal die Jäger orten), installierbar auf dem Homescreen.
+Grenzgänger-Joker (einmal 10 Min. außerhalb ohne Live-Ping), Radar-Joker (einmal die Jäger orten),
+Jäger-Joker (Sofortortung, Live-Blick 3 Min., Heiß-Kalt 5 Min.), installierbar auf dem Homescreen.
 
 ## Einrichten (einmalig, ca. 10 Minuten)
 

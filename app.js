@@ -260,6 +260,7 @@ function renderHome() {
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Grenzgänger"), "Einmal pro Spiel darf das gejagte Team 10 Minuten außerhalb des Spielfelds sein, ohne dass die Jäger es live sehen. Die Jäger sehen nur „Joker gezogen“, nicht welcher."),
       h("li", null, h("b", null, "Radar"), "Einmal pro Spiel sieht das gejagte Team die Standorte aller Jäger – ein einziger Ping, 10 Minuten lang auf der Karte. Die Jäger sehen nur „Joker gezogen“."),
+      h("li", null, h("b", null, "Joker der Jäger"), "Je einmal pro Spiel für alle Jäger: Sofortortung (sofort eine Extra-Meldung), Live-Blick (3 Min. live) und Heiß-Kalt (5 Min. nur der Abstand). Die Gejagten sehen nur „Joker gezogen“."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen nur „Joker gezogen“, ohne weitere Infos."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -552,7 +553,7 @@ const pin = cls => L.divIcon({ className: "", html: `<div class="pin ${cls}"></d
 let mapSig = "";
 function drawMap(role) {
   if (!G.map || !G.layers) return;
-  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0)).join() + (radarLeft() > 0 ? "R" : "");
+  const sig = role + G.events.length + (lastReveal()?.id || "") + (GPS.fix?.t || 0) + G.players.map(p => (p.pos?.t || 0) + "/" + (p.live?.t || 0) + (p.live?.why || "")).join() + (radarLeft() > 0 ? "R" : "");
   if (sig === mapSig) return; mapSig = sig;
   G.layers.clearLayers();
   const pts = [];
@@ -580,11 +581,11 @@ function drawMap(role) {
     L.marker([p.pos.lat, p.pos.lng], { icon: pin("r") }).bindTooltip(`${p.nick} · ${ago(p.pos.t)}`).addTo(G.layers);
   }
   // Live-Position außerhalb des Spielfelds (für alle sichtbar)
-  const lives = liveRunners();
+  const lives = livesFor(role);
   for (const p of lives) {
     const l = p.live;
     if (l.acc) L.circle([l.lat, l.lng], { radius: Math.max(l.acc, 20), color: "#c42b2b", weight: 1, fillOpacity: .15 }).addTo(G.layers);
-    L.marker([l.lat, l.lng], { icon: pin("live"), zIndexOffset: 2000 }).bindTooltip(`LIVE · ${p.nick} · ${ago(l.t)}`, { permanent: role === "hunter", direction: "top", offset: [0, -10] }).addTo(G.layers);
+    L.marker([l.lat, l.lng], { icon: pin("live"), zIndexOffset: 2000 }).bindTooltip(`${whyOf(p) === "peek" ? "LIVE-BLICK" : "LIVE"} · ${p.nick} · ${ago(l.t)}`, { permanent: role === "hunter", direction: "top", offset: [0, -10] }).addTo(G.layers);
     if (role === "hunter") pts.push([l.lat, l.lng]);
   }
   // Ausschnitt nur anpassen, wenn eine neue Meldung kam oder ein Live-Ping beginnt
@@ -667,6 +668,10 @@ function hunterPanel() {
         btn.textContent = "Gefasst!"; update();
       } }, "Gefasst!")),
     h("p", { class: "note" }, "Erst drücken, wenn ihr das gejagte Team berührt habt. Es muss den Zugriff bestätigen."),
+    h("h3", null, "Joker"),
+    h("div", { class: "btns" }, ...Object.keys(HJ).map(k =>
+      h("button", { type: "button", class: "ghost", id: "hj-" + k, onclick: e => useHJoker(k, e.currentTarget) }, HJ[k].name))),
+    h("p", { class: "note" }, "Jeder Joker einmal pro Spiel für alle Jäger zusammen. Die Gejagten sehen nur „Joker gezogen“."),
     err);
 }
 
@@ -716,31 +721,67 @@ const LIVE_EVERY = 10000, LIVE_STALE = 60000;
 const BORDER_MS = 10 * 60000;
 const borderPass = () => G.events.find(e => e.type === "border") || null;
 const borderLeft = (now = Date.now()) => { const b = borderPass(); return b ? Math.max(0, b.at + BORDER_MS - now) : 0; };
-const liveState = { busy: false, lastSent: 0, on: null }; // on: lokal bekannter Zustand (Listener kann im Hintergrund hinterherhinken)
+const liveState = { busy: false, lastSent: 0 }; // why: lokal bekannter Zustand (der Listener kann im Hintergrund hinterherhinken)
 function isOut(fix) { return FIELD.loaded && !inField(fix) && kmToEdge(fix) * 1000 > Math.min(fix.acc || 0, 50); }
+/* Jäger-Joker: je einmal pro Spiel für alle Jäger. */
+const HJ = { ping: { name: "Sofortortung", ms: 0 }, peek: { name: "Live-Blick", ms: 3 * 60000 }, hot: { name: "Heiß-Kalt", ms: 5 * 60000 } };
+const PING_ANSWER = 15 * 60000;
+const hjEvent = k => G.events.find(e => e.id === "hj_" + k) || null;
+const hjLeft = (k, now = Date.now()) => { const e = hjEvent(k); return e ? Math.max(0, e.at + HJ[k].ms - now) : 0; };
+const hjArmed = {};
+async function useHJoker(k, btn) {
+  const ph = phase(); if (hjEvent(k) || !ph?.hunting) return;
+  if (!hjArmed[k]) { hjArmed[k] = true; btn.textContent = "Sicher? Nochmal tippen"; setTimeout(() => { hjArmed[k] = false; update(); }, 4000); return; }
+  hjArmed[k] = false; btn.disabled = true;
+  try { await setEvent("hj_" + k, { type: "hjoker", kind: k }); buzz(200); } catch (x) { console.error(x); }
+  update();
+}
+let pingTried = false;
+async function pingAnswer() { // läuft auf den Handys der Gejagten
+  const e = hjEvent("ping");
+  if (!e || pingTried || !GPS.fresh() || Date.now() > e.at + PING_ANSWER || G.events.some(x => x.id === "pingrev")) return;
+  pingTried = true; const fix = { ...GPS.fix };
+  try {
+    const place = await placeName(fix);
+    if (G.events.some(x => x.id === "pingrev")) return;
+    await setEvent("pingrev", { type: "reveal", slot: null, ping: true, place, lat: fix.lat, lng: fix.lng, acc: fix.acc, mode: $("#r-mode")?.value || LS.get("fahndung.mode", ""), dir: "", note: "", auto: true });
+  } catch (x) { console.error(x); pingTried = false; }
+}
+
+/* Live-Standort der Gejagten im Feld "live" (mit why):
+   "out"  – außerhalb des Spielfelds (alle sehen es, mit Protokolleintrag)
+   "peek" – Live-Blick-Joker der Jäger (nur Jäger sehen die Position)
+   "hot"  – Heiß-Kalt-Joker (Jäger sehen nur den Abstand) */
 async function liveTick() {
   const p = me();
-  if (!FIELD.loaded || G.game?.status !== "running" || p?.role !== "runner" || !GPS.fresh(30000) || liveState.busy) return;
-  const fix = GPS.fix, out = isOut(fix), on = liveState.on ?? !!p.live, now = Date.now();
-  const ref = { update: async f => { await updateMe(f); liveState.on = !!f.live; } };
+  if (G.game?.status !== "running" || p?.role !== "runner" || !GPS.fresh(30000) || liveState.busy) return;
+  const fix = GPS.fix, now = Date.now();
+  const cur = liveState.why !== undefined ? liveState.why : p.live ? (p.live.why || "out") : null;
+  const out = isOut(fix) || (cur === "out" && !inField(fix)); // Hysterese an der Grenze
+  const want = out && !borderLeft(now) ? "out" : hjLeft("peek", now) ? "peek" : hjLeft("hot", now) ? "hot" : null;
+  if (want === cur && (!want || now - liveState.lastSent < LIVE_EVERY)) return;
   liveState.busy = true;
   try {
-    // Die Jäger sollen den Joker nicht bemerken: für sie sieht das Ende des Live-Pings aus wie „Zurück im Feld“.
-    if (borderLeft(now) > 0) { if (on) { await ref.update({ live: null }); await addEvent({ type: "in", masked: true }); liveState.lastSent = 0; } }
-    else if (out && (!on || now - liveState.lastSent >= LIVE_EVERY)) {
+    if (want) {
       liveState.lastSent = now;
-      await ref.update({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since: (on && (p.live?.since || liveState.since)) || now } });
-      if (!on) liveState.since = now;
-      if (!on) { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
-    } else if (!out && on && inField(fix)) {
-      await ref.update({ live: null });
-      await addEvent({ type: "in" });
-      liveState.lastSent = 0;
+      const since = want === cur ? (p.live?.since || liveState.since || now) : now;
+      await updateMe({ live: { lat: fix.lat, lng: fix.lng, acc: fix.acc, t: now, since, why: want } });
+      liveState.why = want; liveState.since = since;
+      if (want === "out" && cur !== "out") { await addEvent({ type: "out", lat: fix.lat, lng: fix.lng }); buzz([200, 100, 200]); }
+      // Grenzgänger: für die Jäger sieht das Ende des Live-Pings aus wie „Zurück im Feld“.
+      else if (cur === "out") await addEvent({ type: "in", ...(borderLeft(now) ? { masked: true } : {}) });
+    } else {
+      await updateMe({ live: null }); liveState.why = null; liveState.lastSent = 0;
+      if (cur === "out") await addEvent({ type: "in", ...(borderLeft(now) ? { masked: true } : {}) });
     }
   } catch (x) { console.error(x); }
   finally { liveState.busy = false; }
 }
-const liveRunners = () => G.game?.status === "running" && !borderLeft() ? G.players.filter(x => x.role === "runner" && x.live) : [];
+const whyOf = x => x.live?.why || "out";
+// Alle Live-Standorte; einen veralteten "out"-Eintrag blendet ein laufender Grenzgänger aus.
+const liveRunners = () => G.game?.status === "running" ? G.players.filter(x => x.role === "runner" && x.live && !(whyOf(x) === "out" && borderLeft())) : [];
+// Was darf diese Rolle sehen? Gejagte: nur "out". Jäger: Position bei "out" und "peek", bei "hot" nur den Abstand.
+const livesFor = role => liveRunners().filter(x => whyOf(x) === "out" || (role === "hunter" && whyOf(x) === "peek"));
 /* Radar-Joker: einmal pro Spiel ein einmaliger Ping mit den Standorten aller Jäger.
    Beim Ziehen werden die zuletzt geteilten Jägerpositionen gespeichert. Jede Jäger-App, die den Joker
    sieht, schickt einmal ihren aktuellen GPS-Standort hinterher (Ereignis "radarpos_<id>"), aber nur
@@ -806,9 +847,9 @@ function update() {
   if (g.status !== "running") { drawMap(role); return; }
   const ph = phase(), now = Date.now();
   if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
-  if (role === "runner") { maybeAutoReveal(ph); liveTick(); } else radarAnswer();
-  const lives = liveRunners();
-  if (role === "hunter") { const sig = lives.map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
+  if (role === "runner") { maybeAutoReveal(ph); pingAnswer(); liveTick(); } else radarAnswer();
+  const lives = livesFor(role);
+  if (role === "hunter") { const sig = lives.filter(x => whyOf(x) === "out").map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
 
   const board = $("#board");
   if (board) {
@@ -839,9 +880,34 @@ function update() {
     if (bl > 0 && role === "runner") kids.push(h("div", { class: "live-box" },
       h("div", { class: "alert" }, `GRENZGÄNGER aktiv: noch ${dur(bl)} – so lange sehen euch die Jäger nicht live.`),
       h("div", { class: "meta" }, "Die Jäger sehen nur „Joker gezogen“, nicht welcher. Seid ihr danach noch draußen, startet der Live-Ping sofort wieder.")));
+    if (role === "hunter") {
+      const pe = hjEvent("ping");
+      if (pe && now < pe.at + PING_ANSWER && !G.events.some(x => x.id === "pingrev"))
+        kids.push(h("div", { class: "meta" }, "Sofortortung: warte auf den Standort der Gejagten … (ihre App muss offen sein)"));
+      // Heiß-Kalt nutzt jeden Live-Standort (auch wenn gleichzeitig Live-Blick läuft oder das Team draußen ist).
+      const anyLive = liveRunners(), posLive = anyLive.filter(x => whyOf(x) !== "hot");
+      if (hjLeft("peek", now) && !posLive.length) kids.push(h("div", { class: "meta" }, `Live-Blick läuft noch ${dur(hjLeft("peek", now))} – warte auf Signal der Gejagten …`));
+      if (hjLeft("hot", now) && !anyLive.length) kids.push(h("div", { class: "meta" }, `Heiß-Kalt läuft noch ${dur(hjLeft("hot", now))} – warte auf Signal der Gejagten …`));
+      for (const x of hjLeft("hot", now) ? anyLive : []) {
+        const d = GPS.fresh() ? km(GPS.fix, x.live) : null, prev = G.hotPrev?.[x.id];
+        if (d != null && (!prev || prev.t !== x.live.t)) G.hotPrev = { ...G.hotPrev, [x.id]: { t: x.live.t, d, last: prev?.d } };
+        const ref = G.hotPrev?.[x.id], diff = ref?.last != null ? ref.d - ref.last : null;
+        const trend = diff == null ? "" : diff < -0.03 ? "wärmer 🔥" : diff > 0.03 ? "kälter ❄" : "gleich";
+        kids.push(h("div", { class: "live-box" },
+          h("div", { class: "cap" }, `Heiß-Kalt · ${x.nick} · noch ${dur(hjLeft("hot", now))}`),
+          d == null ? h("div", { class: "meta" }, "Schalte dein GPS ein, um den Abstand zu sehen.")
+            : h("div", { class: "where" }, fmtKm(d), trend ? h("span", { class: "dist" }, "  " + trend) : null),
+          now - x.live.t > LIVE_STALE ? h("div", { class: "meta" }, `⚠ letztes Signal ${ago(x.live.t)}`) : null));
+      }
+    }
     for (const x of lives) {
       const lv = x.live, stale = now - lv.t > LIVE_STALE;
       const dist = role === "hunter" && GPS.fresh() ? km(GPS.fix, lv) : null;
+      if (whyOf(x) === "peek") { kids.push(h("div", { class: "live-box" },
+        h("div", { class: "alert" }, `LIVE-BLICK: ${x.nick} – noch ${dur(hjLeft("peek", now))} live`),
+        h("div", { class: "meta" }, stale ? `⚠ letztes Signal ${ago(lv.t)}` : `aktualisiert ${ago(lv.t)}`,
+          dist != null ? ` · ${fmtKm(dist)} Luftlinie von dir` : null,
+          [" · ", h("a", { href: `https://www.google.com/maps/search/?api=1&query=${lv.lat},${lv.lng}`, target: "_blank", rel: "noopener" }, "In Maps öffnen")]))); continue; }
       kids.push(h("div", { class: "live-box" },
         h("div", { class: "alert" }, role === "hunter"
           ? `LIVE: ${x.nick} ist AUSSERHALB des Spielfelds – Standort live, bis das Team zurück ist`
@@ -887,7 +953,11 @@ function update() {
   }
   const hh = $("#h-hint");
   if (hh) { hh.textContent = ph.hunting ? `Die Jagd läuft. Nächste Meldung um ${clock(ph.next)} Uhr.` : `Ihr dürft um ${clock(ph.first)} Uhr losfahren.`;
-    const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting; }
+    const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting;
+    const desc = { ping: "sofort eine Meldung", peek: "3 Min. live", hot: "5 Min. Abstand" };
+    for (const k of Object.keys(HJ)) { const b = $("#hj-" + k); if (!b || hjArmed[k]) continue; const e = hjEvent(k), left = hjLeft(k, now);
+      b.textContent = !e ? `${HJ[k].name} (${desc[k]})` : left ? `${HJ[k].name} läuft · ${dur(left)}` : `${HJ[k].name} verbraucht`;
+      b.disabled = !!e || !ph.hunting; } }
   drawMap(role);
 }
 let ending = false;
@@ -907,9 +977,11 @@ function renderFeed(role) {
     const who = nickOf(e.by);
     // Jäger sehen bei Jokern nur „Joker gezogen“ – keine Art, keinen Namen, keine Dauer.
     if (role === "hunter" && (e.type === "joker" || e.type === "border" || e.type === "radar")) return ["sys", "Joker", "Joker gezogen."];
+    if (role === "runner" && e.type === "hjoker") return ["sys", "Joker", "Joker gezogen."];
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
-      case "reveal": return ["reveal", e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
+      case "hjoker": return ["sys", HJ[e.kind]?.name || "Joker", `${who} hat ${HJ[e.kind]?.name || "einen Joker"} gezogen` + (e.kind === "ping" ? ": Die Gejagten melden sich sofort." : e.kind === "peek" ? `: Live-Standort bis ${clock(e.at + HJ.peek.ms)} Uhr.` : e.kind === "hot" ? `: Abstand bis ${clock(e.at + HJ.hot.ms)} Uhr.` : ".") + " Die Gejagten sehen nur „Joker gezogen“."];
+      case "reveal": return ["reveal", e.ping && role === "hunter" ? "Sofortortung" : e.auto ? "GPS-Meldung" : "Meldung", [e.place || (e.lat != null ? fmtCoord(e) : ""), e.mode, e.dir, e.note, e.lat != null && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
       case "out": return ["claim", "Spielfeld verlassen", `${who} ist außerhalb des Spielfelds. Standort ist jetzt live für alle Jäger.`];
       case "in": return e.masked && role === "runner" ? ["sys", "Live aus", "Grenzgänger: Live-Standort aus. Die Jäger sehen „Zurück im Feld“."]
         : ["sys", "Zurück im Feld", `${who} ist wieder im Spielfeld. Live-Standort aus.`];
