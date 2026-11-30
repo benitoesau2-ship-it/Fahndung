@@ -167,7 +167,7 @@ function renderHome() {
     h("div", { class: "fields" },
       h("label", { class: "f" }, "Spieldauer (Std.)", h("input", { id: "c-dur", name: "dur", type: "number", min: "0.5", max: "24", step: "0.5", value: "4" })),
       h("label", { class: "f" }, "Vorsprung (Min.)", h("input", { id: "c-head", name: "head", type: "number", min: "0", max: "180", value: "20" })),
-      h("label", { class: "f" }, "Meldung alle (Min.)", h("input", { id: "c-iv", name: "iv", type: "number", min: "1", max: "180", value: "20" })),
+      h("label", { class: "f" }, "Erste Meldungen alle (Min.)", h("input", { id: "c-iv", name: "iv", type: "number", min: "1", max: "180", value: "20" })),
       h("label", { class: "f" }, "Joker", h("input", { id: "c-jok", name: "jok", type: "number", min: "0", max: "5", value: "1" }))),
     roleSeg("c-role", "runner"),
     h("div", { class: "btns" }, h("button", { class: "big", type: "submit" }, "Spiel anlegen")));
@@ -193,7 +193,7 @@ function renderHome() {
     gpsBar(),
     h("ul", { class: "rules" },
       h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
-      h("li", null, h("b", null, "GPS-Meldung"), "Im festen Takt schickt das Handy des gejagten Teams automatisch seinen Standort an alle Jäger. Die App muss dafür offen sein."),
+      h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Joker"), "Ein Joker lässt eine Meldung ausfallen. Die Jäger sehen, dass einer gezogen wurde."),
       h("li", null, h("b", null, "Zugriff"), "Wer das Team berührt, drückt „Gefasst!“. Das gejagte Team bestätigt. Läuft die Zeit ab, gewinnt die Flucht.")),
     h("div", { class: "grid" }, h("div", { class: "panel" }, create), h("div", { class: "panel" }, join)),
@@ -249,16 +249,42 @@ const events = () => db.collection(`games/${G.code}/events`);
 const addEvent = e => events().add({ ...e, by: myId, at: Date.now() });
 const setEvent = (id, e) => events().doc(id).set({ ...e, by: myId, at: Date.now() });
 
+/* Meldetakt: startet bei intervalMin (z. B. 20) und wird kürzer, bis MIN_IV (3 Min.).
+   Es gilt jeweils der kürzere von zwei Takten:
+   - Spielzeit: linear von intervalMin am Ende des Vorsprungs bis MIN_IV am Spielende
+   - Zielnähe: ab GOAL_FAR km Abstand zur Ziel-Linie intervalMin, bei GOAL_NEAR km MIN_IV
+   Der Abstand wird an der Meldung des jeweiligen Takts gemessen (sonst an der letzten davor),
+   so berechnen alle Geräte denselben Zeitplan. */
+const MIN_IV = 3, GOAL_FAR = 8, GOAL_NEAR = 0.5;
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function revealPosFor(k, slotStart) {
+  const own = G.events.find(e => e.id === "r" + k && e.lat != null);
+  if (own) return own;
+  for (let i = G.events.length - 1; i >= 0; i--) { const e = G.events[i]; if (e.type === "reveal" && e.lat != null && e.at <= slotStart) return e; }
+  return null;
+}
+function intervalAt(k, slotStart, first, end) {
+  const max = G.game.intervalMin, min = Math.min(MIN_IV, max);
+  const byTime = max - (max - min) * clamp01((slotStart - first) / Math.max(1, end - first));
+  let byGoal = Infinity, dist = null; const gl = goalLine(), pos = revealPosFor(k, slotStart);
+  if (gl && pos) { dist = kmToLine(pos, gl.pts); byGoal = min + (max - min) * clamp01((dist - GOAL_NEAR) / (GOAL_FAR - GOAL_NEAR)); }
+  const minutes = Math.max(min, Math.min(max, Math.round(Math.min(byTime, byGoal))));
+  return { ms: minutes * 60000, minutes, reason: byGoal < byTime && Math.round(byGoal) < Math.round(byTime) ? "goal" : "time", dist };
+}
 function phase(now = Date.now()) {
   const g = G.game; if (!g?.startedAt) return null;
-  const first = g.startedAt + g.headstartMin * 60000, iv = g.intervalMin * 60000, end = g.startedAt + g.durationMin * 60000;
-  const slot = now < first ? -1 : Math.floor((now - first) / iv);
-  const slotStart = slot < 0 ? null : first + slot * iv;
-  const next = now < first ? first : first + (slot + 1) * iv;
+  const first = g.startedAt + g.headstartMin * 60000, end = g.startedAt + g.durationMin * 60000;
+  let slot = -1, slotStart = null, next = first, cur = null;
+  if (now >= first) {
+    let k = 0, start = first, iv = intervalAt(0, first, first, end);
+    while (start + iv.ms <= now && k < 2000) { start += iv.ms; k++; iv = intervalAt(k, start, first, end); }
+    slot = k; slotStart = start; next = start + iv.ms; cur = iv;
+  } else cur = intervalAt(0, first, first, end);
   const covered = k => G.events.some(e => e.id === "r" + k);
   const jokersLeft = g.jokers - G.events.filter(e => e.type === "joker").length;
-  return { first, end, slot, slotStart, next, covered, jokersLeft, hunting: now >= first,
-    due: slot >= 0 && !covered(slot), late: slot >= 0 && !covered(slot) && now - slotStart > g.graceMin * 60000 };
+  const grace = Math.min(g.graceMin * 60000, (cur?.ms || 60000) / 2);
+  return { first, end, slot, slotStart, next, covered, jokersLeft, hunting: now >= first, cur, grace,
+    due: slot >= 0 && !covered(slot), late: slot >= 0 && !covered(slot) && now - slotStart > grace };
 }
 const lastReveal = () => { for (let i = G.events.length - 1; i >= 0; i--) if (G.events[i].type === "reveal") return G.events[i]; return null; };
 
@@ -294,7 +320,7 @@ function build(key) {
     app.replaceChildren(h("div", { class: "panel", style: "max-width:560px" },
       h("p", { class: "label" }, "Einladung · Code ", h("span", { class: "code" }, G.code)),
       h("h2", null, g.name),
-      h("p", { class: "muted" }, `${g.durationMin / 60} Std. · ${g.headstartMin} Min. Vorsprung · Meldung alle ${g.intervalMin} Min.` + (g.status !== "lobby" ? " · läuft bereits" : "")),
+      h("p", { class: "muted" }, `${g.durationMin / 60} Std. · ${g.headstartMin} Min. Vorsprung · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.` + (g.status !== "lobby" ? " · läuft bereits" : "")),
       h("form", { onsubmit: async e => {
         e.preventDefault(); const f = new FormData(e.target); const nick = String(f.get("nick")).trim();
         if (!nick) { err.textContent = "Gib dir einen Spitznamen."; return; }
@@ -318,7 +344,7 @@ function build(key) {
     app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
       h("section", { class: "board" }, h("div", { class: "cap" }, "Aufstellung"),
         h("div", { class: "where" }, "Warten auf Abfahrt"),
-        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} Min. · ${g.jokers} Joker`)),
+        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min. · ${g.jokers} Joker`)),
       gpsBar(),
       h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
@@ -623,6 +649,8 @@ function update() {
     const kids = [h("div", { class: "row" },
       h("div", null, h("div", { class: "cap" }, ph.hunting ? "Nächste Meldung in" : "Vorsprung endet in"), flaps(dur(ph.next - now), "big")),
       h("div", null, h("div", { class: "cap" }, "Spielende in"), flaps(dur(ph.end - now), "mid")))];
+    if (ph.cur) kids.push(h("div", { class: "meta" }, `Takt: alle ${ph.cur.minutes} Min.` +
+      (ph.cur.minutes <= Math.min(MIN_IV, g.intervalMin) ? " (schnellster Takt)" : ph.cur.reason === "goal" ? " · schneller wegen Zielnähe" : ph.cur.minutes < g.intervalMin ? " · schneller wegen Spielzeit" : "")));
     if (last) {
       const meta = [last.mode, last.dir, last.note, last.acc ? `±${last.acc} m` : null, last.auto ? "GPS automatisch" : "von Hand"].filter(Boolean).join(" · ");
       const dist = role === "hunter" && last.lat != null && GPS.fresh() ? km(GPS.fix, last) : null;
@@ -639,7 +667,7 @@ function update() {
       else if (kmToEdge(here) < 0.3) kids.push(h("div", { class: "meta" }, `Nur noch ${fmtKm(kmToEdge(here))} bis zur Spielfeldgrenze.`));
       if (gl) kids.push(h("div", { class: "dist" }, `${fmtKm(kmToLine(here, gl.pts))} bis zum Ziel (${gl.name.replace(/^ziel:?\s*/i, "")})`));
     }
-    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - g.graceMin * 60000)}`));
+    if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - ph.grace)}`));
     else if (ph.due) kids.push(h("div", { class: "alert" }, role === "runner" ? (GPS.fresh() ? "Sende Standort …" : "Meldung fällig – GPS einschalten oder von Hand melden!") : "Meldung fällig – gleich wissen wir mehr."));
     board.replaceChildren(...kids);
   }

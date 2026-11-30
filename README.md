@@ -1,7 +1,7 @@
 # Fahndung
 
 Web-App für eine Verfolgungsjagd mit Bus und Bahn: Ein Team flieht, alle anderen jagen.
-Das Handy des gejagten Teams schickt im eingestellten Takt automatisch seinen GPS-Standort an alle Jäger.
+Das Handy des gejagten Teams schickt automatisch seinen GPS-Standort an alle Jäger – anfangs im eingestellten Takt (z. B. alle 20 Min.), gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min.
 
 **Funktionen:** Spielcode und Einladungslink, Vorsprung, automatische GPS-Meldungen mit Ortsnamen,
 Karte mit Fluchtspur, Entfernungsanzeige für Jäger, geteilte Jägerpositionen, Joker, Team-Chats,
