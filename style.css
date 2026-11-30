@@ -149,3 +149,14 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .rules-panel summary h3{margin:0}
 .rules-h{margin:22px 0 0;padding-top:12px;border-top:1px solid var(--line);font-family:var(--f-mono);font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
 .rules-panel .rules b{font-size:1rem}
+
+/* Spielleitung */
+.pin.hunt{background:var(--hunter);border-radius:4px}
+.pin.run{background:var(--runner);width:22px;height:22px;margin:-2px}
+.codes{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.codebox{border:1px solid var(--line);border-radius:6px;padding:12px;display:grid;gap:8px}
+.codebox.hunter{border-top:4px solid var(--hunter)} .codebox.runner{border-top:4px solid var(--runner)}
+.code.big{font-size:2rem;letter-spacing:.2em}
+.panel.lead{border-top:4px solid var(--ink)}
+.lead-roster li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+button.small{padding:4px 10px;font-size:.85rem;min-height:0}

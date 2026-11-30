@@ -25,6 +25,17 @@ Jäger-Joker (Sofortortung, Live-Blick 3 Min., Heiß-Kalt 5 Min.), installierbar
 
 GPS funktioniert im Browser nur über HTTPS – GitHub Pages liefert das automatisch.
 
+## Spielleitung und Codes
+- Wer ein Spiel anlegt, ist **Spielleitung** und spielt nicht mit. Die Spielleitung bekommt einen
+  **Code für die Jäger** und einen **Code für die Gejagten** (je 6 Zeichen) und verteilt sie.
+  Wer mit einem Code beitritt, hat automatisch die passende Rolle.
+- Der **Spielleitungs-Link** ist der Schlüssel zur Leitung: Wer ihn hat, ist Spielleitung. Gut aufheben,
+  nicht weitergeben. Damit kommt man auch auf einem anderen Gerät wieder rein.
+- Die Spielleitung sieht alle Standorte und Joker live, beide Team-Chats, kann Durchsagen schicken,
+  Spieler verschieben oder entfernen, Codes erneuern, einen Streit um „Gefasst!“ entscheiden und das Spiel beenden.
+- **Nach diesem Update `firestore.rules` neu in der Firebase-Konsole veröffentlichen** (neue Sammlung `codes`),
+  sonst kann kein neues Spiel angelegt werden.
+
 ## Wichtig beim Spielen
 - **App offen lassen:** Browser dürfen im Hintergrund oder bei gesperrtem Bildschirm kein GPS senden.
   Die App hält das Display wach, solange sie offen ist. Ist eine Meldung fällig, während die App zu war,
