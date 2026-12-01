@@ -1,7 +1,7 @@
 {
   "name": "Fahndung",
   "short_name": "Fahndung",
-  "description": "Verfolgungsjagd mit Bus und Bahn – mit GPS-Standortmeldungen.",
+  "description": "Verfolgungsjagd mit Auto, Fahrrad und zu Fuß – mit GPS-Standortmeldungen.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

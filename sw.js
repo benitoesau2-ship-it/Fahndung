@@ -1,7 +1,7 @@
 // Minimaler Service Worker: macht die App installierbar und hält die App-Dateien
-// für schlechtes Netz im Zug vor. Spieldaten kommen immer live aus Firebase.
-const CACHE = "fahndung-v16";
-const FILES = ["./", "index.html", "style.css", "app.js", "config.js", "icon.svg", "manifest.webmanifest", "spielfeld.kml",
+// für schlechtes Netz unterwegs vor. Spieldaten kommen immer live aus Firebase.
+const CACHE = "fahndung-v19";
+const FILES = ["./", "index.html", "style.css", "app.js", "config.js", "icon.svg", "manifest.webmanifest", "felder/index.json", "felder/mueden-hohne.kml", "felder/wesendorf.kml",
   "leaflet.js", "leaflet.css", "firebase-app.js", "firebase-firestore.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

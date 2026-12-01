@@ -1,6 +1,6 @@
 "use strict";
 /* =========================================================================
-   Fahndung – Verfolgungsjagd mit Bus & Bahn, GPS-Standortmeldungen
+   Fahndung – Verfolgungsjagd mit Auto, Fahrrad und zu Fuß, GPS-Standortmeldungen
    Daten: Firebase Firestore (Compat-SDK), Karte: Leaflet + OpenStreetMap
    ========================================================================= */
 
@@ -36,7 +36,7 @@ function km(a, b) { const R = 6371, r = x => x * Math.PI / 180; const dLat = r(b
 const fmtKm = d => d < 1 ? `${Math.round(d * 1000)} m` : `${d.toFixed(d < 10 ? 1 : 0).replace(".", ",")} km`;
 const fmtCoord = p => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
 const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
-const MODES = ["Zug (Fernverkehr)", "Regionalzug", "S-Bahn", "U-Bahn", "Tram", "Bus", "Zu Fuß", "Fähre", "Steht / wartet"];
+const MODES = ["Auto", "Fahrrad", "Zu Fuß", "Steht / wartet"];
 
 /* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
 function memDB() {
@@ -296,6 +296,7 @@ function renderHome() {
       game.codes = { hunter: await createJoinCode(code, "hunter"), runner: await createJoinCode(code, "runner") };
       game.leadHash = await sha256(secret);
       await db.doc("games/" + code).set(game);
+      await db.doc(`games/${code}/events/field`).set({ type: "field", fieldId: f.get("field") || FIELDS[0].id, goalWins: f.get("goalWins") === "on", by: myId, at: Date.now() });
       LS.set(leadKey(code), secret); LS.set("fahndung.newLead", code);
       remember(code, game.name); location.hash = code;
     } catch (x) { console.error(x); if (btn) btn.disabled = false;
@@ -304,7 +305,9 @@ function renderHome() {
     h("h2", null, "Neue Jagd anlegen"),
     h("p", { class: "note" }, "Du bist Spielleitung und spielst nicht mit. Danach bekommst du einen Code für die Jäger und einen für die Gejagten."),
     h("div", { class: "fields" },
-      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Fahndung Müden–Hohne", maxlength: "60" }))),
+      h("label", { class: "f" }, "Spielname", h("input", { id: "c-name", name: "name", value: "Fahndung", maxlength: "60" })),
+      h("label", { class: "f" }, "Spielfeld", fieldSelect("c-field"))),
+    h("label", { class: "check" }, h("input", { type: "checkbox", id: "c-goal", name: "goalWins", checked: true }), "Ziel-Linie erreicht = Gejagte gewinnen sofort"),
     h("div", { class: "fields" },
       h("label", { class: "f" }, "Spieldauer (Std.)", h("input", { id: "c-dur", name: "dur", type: "number", min: "0.5", max: "24", step: "0.5", value: "4" })),
       h("label", { class: "f" }, "Vorsprung (Min.)", h("input", { id: "c-head", name: "head", type: "number", min: "0", max: "180", value: "20" })),
@@ -335,10 +338,10 @@ function renderHome() {
       h("div", { class: "where" }, "Ein Team flieht. Alle anderen jagen."),
       h("div", { class: "row" },
         h("div", null, h("div", { class: "cap" }, "Nächste Standortmeldung in"), flaps("20:00", "big")),
-        h("div", { class: "meta" }, "Nur mit Bus & Bahn · GPS meldet im Takt · Fassen = antippen"))),
+        h("div", { class: "meta" }, "Auto, Fahrrad oder zu Fuß · GPS meldet im Takt · Fassen = antippen"))),
     gpsBar(),
     h("ul", { class: "rules" },
-      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
+      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und ist mit dem Auto, dem Fahrrad oder zu Fuß unterwegs."),
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Joker"), "Beide Teams haben geheime Joker. Welche, seht ihr erst im Spiel – und nur eure eigenen."),
@@ -439,6 +442,7 @@ const lastReveal = () => { for (let i = G.events.length - 1; i >= 0; i--) if (G.
 
 function render() {
   if (!G.game) return;
+  ensureField();
   const p = me();
   const key = isLead() ? `${G.game.status}|lead` : !p ? "join" : `${G.game.status}|${p.role}`;
   if (G.built !== key) { G.built = key; build(key); }
@@ -516,7 +520,7 @@ function build(key) {
     app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
       h("section", { class: "board" }, h("div", { class: "cap" }, "Aufstellung"),
         h("div", { class: "where" }, "Warten auf Abfahrt"),
-        h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.` + (role === "runner" ? ` · ${g.jokers}× Funkstille` : ""))),
+        h("div", { class: "meta" }, `Spielfeld ${fieldName(gameFieldId())} · Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.` + (role === "runner" ? ` · ${g.jokers}× Funkstille` : ""))),
       gpsBar(),
       h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
@@ -539,7 +543,7 @@ function build(key) {
       h("div", { class: "panel" },
         h("p", { class: "label" }, "Ergebnis"),
         h("p", { class: "result " + (caught ? "h" : "r") }, caught ? "Gefasst!" : "Entkommen!"),
-        h("p", null, g.endedBy === "lead" ? `Die Spielleitung hat das Spiel um ${clock(g.endedAt)} Uhr beendet: ${caught ? "Die Jäger gewinnen." : "Die Gejagten gewinnen."}`
+        h("p", null, g.endedBy === "goal" ? `Die Gejagten haben um ${clock(g.endedAt)} Uhr das Ziel erreicht und gewinnen!` : g.endedBy === "lead" ? `Die Spielleitung hat das Spiel um ${clock(g.endedAt)} Uhr beendet: ${caught ? "Die Jäger gewinnen." : "Die Gejagten gewinnen."}`
           : caught ? `${nickOf(g.caughtBy)} hat das gejagte Team um ${clock(g.caughtAt)} Uhr gestellt.` : "Die Zeit ist abgelaufen. Das gejagte Team gewinnt."),
         h("div", { class: "stats" },
           h("div", null, h("span", { class: "label" }, "Flucht dauerte"), h("span", { class: "v" }, dur(Math.min(g.endedAt || g.caughtAt || Infinity, g.caughtAt || Infinity, g.startedAt + g.durationMin * 60000) - g.startedAt))),
@@ -561,6 +565,13 @@ function build(key) {
     rulesPanel(role, false)));
   initMap(false);
 }
+function fieldSelect(id, value) {
+  const sel = h("select", { id, name: "field" });
+  const fill = () => sel.replaceChildren(...FIELDS.map(f => h("option", { value: f.id, ...(f.id === (value || FIELDS[0].id) ? { selected: true } : {}) }, f.name)));
+  fill(); fieldsReady.then(fill);
+  return sel;
+}
+
 /* ---------- Spielleitung ---------- */
 function announceForm() {
   return h("form", { onsubmit: async e => {
@@ -607,7 +618,13 @@ function buildLead(status, feedPanel) {
     h("p", { class: "note" }, "Schick jedem Team seinen Code oder Link. Mit „Neuer Code“ wird der alte ungültig; wer schon drin ist, bleibt drin."),
     h("div", { class: "btns" }, leadLinkBtn),
     status === "lobby"
-      ? h("div", null, h("p", { class: "note", id: "lobby-hint" }), h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")))
+      ? h("div", null,
+          h("div", { class: "fields" },
+            h("label", { class: "f" }, "Spielfeld", (() => { const sel = fieldSelect("l-field", gameFieldId());
+              sel.addEventListener("change", () => setEvent("field", { type: "field", fieldId: sel.value, goalWins: goalWins() }).catch(console.error)); return sel; })())),
+          h("label", { class: "check" }, h("input", { type: "checkbox", id: "l-goal", checked: goalWins(),
+            onchange: e => setEvent("field", { type: "field", fieldId: gameFieldId(), goalWins: e.target.checked }).catch(console.error) }), "Ziel-Linie erreicht = Gejagte gewinnen sofort"),
+          h("p", { class: "note", id: "lobby-hint" }), h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")))
       : h("div", null, h("p", { class: "label" }, "Spiel vorzeitig beenden"),
           h("div", { class: "btns" },
             h("button", { class: "hunt", onclick: e => arm("end-h", e.currentTarget, "Jäger gewinnen", () => leadEnd(true)) }, "Jäger gewinnen"),
@@ -652,7 +669,7 @@ function updateLead() {
   const board = $("#board");
   if (g.status !== "running") {
     if (board) board.replaceChildren(h("div", { class: "cap" }, "Aufstellung"), h("div", { class: "where" }, "Warten auf Abfahrt"),
-      h("div", { class: "meta" }, `Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min. · ${g.jokers}× Funkstille`));
+      h("div", { class: "meta" }, `Spielfeld ${fieldName(gameFieldId())}${goalWins() ? " · Ziel = Sieg" : ""} · Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min. · ${g.jokers}× Funkstille`));
     drawMap("lead"); return;
   }
   const ph = phase();
@@ -707,14 +724,15 @@ function rulesPanel(role, open) {
   return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
     h("summary", null, h("h3", null, "Regeln & Joker")),
     ...sec("Ablauf",
-      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds (rote Linie auf der Karte), nur mit Bus, Bahn oder zu Fuß.`),
+      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds „${fieldName(gameFieldId())}“ (rote Linie auf der Karte) – mit dem Auto, dem Fahrrad oder zu Fuß.` + (FIELD.points[0] ? ` Start: ${FIELD.points[0].name}${FIELD.points[0].desc ? " – " + FIELD.points[0].desc : ""}.` : "")),
+      goalLine() ? li("Ziel", goalWins() ? `Erreichen die Gejagten die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}), gewinnen sie sofort. Die App erkennt das automatisch, sobald das GPS der Gejagten auf etwa 30–60 m dran ist.` : `Die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}) bestimmt den Meldetakt: Je näher die Gejagten kommen, desto öfter melden sie sich.`) : null,
       li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
       li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
       li("Überfällig", `Kommt eine fällige Meldung nicht innerhalb von ${grace} Min. (bei kurzem Takt höchstens nach dem halben Takt), sehen alle „Meldung überfällig“. Die Meldung wird nachgeholt, sobald die App der Gejagten wieder offen ist und GPS hat.`),
       li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen."),
       role === "hunter" ? li("Jäger untereinander", "Ihr seht euch gegenseitig auf der Karte, wenn „Meine Position mit den anderen Jägern teilen“ an ist.") : null,
       li("Zugriff", "Wer die Gejagten berührt, drückt „Gefasst!“. Die Gejagten bestätigen in ihrer App – oder bestreiten, dann geht die Jagd weiter."),
-      li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten."),
+      li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten." + (goalWins() && goalLine() ? " Erreichen sie vorher das Ziel, gewinnen sie sofort." : "")),
       g.codes ? li("Spielleitung", "Die Spielleitung spielt nicht mit. Sie sieht alle Standorte und Joker live, kann Durchsagen schicken, einen Streit um „Gefasst!“ entscheiden und das Spiel beenden.") : null,
       li("App offen lassen", NATIVE ? "Die App sendet auch im Hintergrund. Nicht komplett schließen (nicht wegwischen) und GPS anlassen." : "Im Browser gibt es kein GPS im Hintergrund: Lasst die App offen und das Display an, vor allem bei den Gejagten.")),
     ...sec("Joker allgemein",
@@ -725,19 +743,33 @@ function rulesPanel(role, open) {
 }
 function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != null); for (let i = 1; i < pts.length; i++) d += km(pts[i - 1], pts[i]); return d; }
 
-/* ---------- Spielfeld (spielfeld.kml) ---------- */
-// Lädt Polygon, Linien und Punkte aus spielfeld.kml im selben Ordner.
-// Neues Spielfeld = einfach die Datei spielfeld.kml austauschen.
-const FIELD = { poly: null, lines: [], points: [], name: "", desc: "", loaded: false };
+/* ---------- Spielfelder ----------
+   Alle Felder stehen in felder/index.json (id, name, file) und als KML-Datei in felder/.
+   Jedes Spiel merkt sich sein Feld im Ereignis "field" ({ fieldId, goalWins }).
+   Ältere Spiele ohne dieses Ereignis bekommen das erste Feld der Liste. */
+const FIELD = { id: null, poly: null, lines: [], points: [], name: "", desc: "", loaded: false };
+let FIELDS = [{ id: "mueden-hohne", name: "Müden – Hohne", file: "felder/mueden-hohne.kml" }];
+const fieldsReady = fetch("felder/index.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : null)
+  .then(list => { if (Array.isArray(list) && list.length) FIELDS = list; }).catch(() => {});
+const fieldSetup = () => G.events.find(e => e.id === "field") || null;
+const gameFieldId = () => fieldSetup()?.fieldId || FIELDS[0].id;
+const goalWins = () => !!fieldSetup()?.goalWins;
+const fieldName = id => FIELDS.find(f => f.id === id)?.name || id;
+function ensureField() { if (G.game && FIELD.id !== gameFieldId()) loadField(gameFieldId()); }
 function kmlColor(c, fallback) { // KML: aabbggrr
   if (!c || c.length !== 8) return fallback;
   return { color: "#" + c.slice(6, 8) + c.slice(4, 6) + c.slice(2, 4), opacity: parseInt(c.slice(0, 2), 16) / 255 };
 }
 const parseCoords = t => t.trim().split(/\s+/).map(x => x.split(",").map(Number)).filter(a => a.length >= 2 && !isNaN(a[0]) && !isNaN(a[1])).map(a => [a[1], a[0]]);
-async function loadField() {
+async function loadField(id) {
+  await fieldsReady;
+  const f = FIELDS.find(x => x.id === id) || FIELDS[0];
+  Object.assign(FIELD, { id, poly: null, lines: [], points: [], name: "", desc: "", style: null, loaded: false });
+  if (G.fieldLayer) { G.fieldLayer.remove(); G.fieldLayer = null; }
   try {
-    const r = await fetch("spielfeld.kml", { cache: "no-cache" }); if (!r.ok) return;
-    const x = new DOMParser().parseFromString(await r.text(), "application/xml");
+    const r = await fetch(f.file, { cache: "no-cache" }); if (!r.ok || FIELD.id !== id) return;
+    const text = await r.text(); if (FIELD.id !== id) return;
+    const x = new DOMParser().parseFromString(text, "application/xml");
     const styles = {};
     x.querySelectorAll("Style").forEach(st => { styles[st.getAttribute("id")] = {
       line: st.querySelector("LineStyle > color")?.textContent.trim(), width: +(st.querySelector("LineStyle > width")?.textContent || 3),
@@ -751,7 +783,9 @@ async function loadField() {
       else if (pt) FIELD.points.push({ name, desc, pt: parseCoords(pt.textContent)[0] });
     });
     FIELD.loaded = !!(FIELD.poly && FIELD.poly.length > 2);
-    if (FIELD.loaded) { G.fitFor = null; mapSig = ""; feedSig = ""; drawField(); update(); }
+    G.fitFor = null; mapSig = ""; feedSig = ""; G.built = null;
+    if (FIELD.loaded) drawField();
+    if (G.game) render();
   } catch (e) { console.warn("Spielfeld nicht geladen", e); }
 }
 function inField(p) { // Punkt-in-Polygon (Ray Casting)
@@ -878,7 +912,7 @@ function drawMap(role) {
 /* ---------- Panels ---------- */
 function runnerPanel() {
   const err = h("p", { class: "err", role: "alert" });
-  const mode = LS.get("fahndung.mode", MODES[0]);
+  const mode = MODES.includes(LS.get("fahndung.mode", "")) ? LS.get("fahndung.mode", "") : MODES[0];
   return h("div", { class: "panel runner" },
     h("h3", null, "Ihr seid gejagt"),
     h("p", { id: "r-hint", class: "note" }),
@@ -903,9 +937,9 @@ function runnerPanel() {
     } },
       h("h3", null, "Von Hand melden"),
       h("div", { class: "fields" },
-        h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Fulda Hbf" })),
-        h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Kassel" }))),
-      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. ICE 578" })),
+        h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Wesendorf, Edeka-Parkplatz" })),
+        h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Wahrenholz" }))),
+      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. roter Golf / zwei Fahrräder" })),
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
         h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
@@ -958,7 +992,7 @@ function chatForm(role) {
     inp.value = ""; try { await addEvent({ type: "msg", team: role, text }); } catch { inp.value = text; }
   } },
     h("label", { class: "f" }, role === "runner" ? "Teamfunk (nur euer Team)" : "Jägerfunk (nur Jäger)",
-      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Umstieg in Erfurt?" : "z. B. Ich nehme den RE nach Gießen" }),
+      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Wir parken hinterm Wald?" : "z. B. Ich fahre die K7 hoch" }),
         h("button", { type: "submit", class: "ghost" }, "Senden"))));
 }
 
@@ -992,6 +1026,20 @@ async function maybeAutoReveal(ph) {
     await setEvent("r" + k, { type: "reveal", slot: k, place, lat: fix.lat, lng: fix.lng, acc: fix.acc, mode: $("#r-mode")?.value || LS.get("fahndung.mode", ""), dir: "", note: "", auto: true });
     buzz(200);
   } catch (x) { console.error(x); autoTried.delete(k); }
+}
+
+/* Ziel erreicht: Kommen die Gejagten bis auf etwa 30–60 m (je nach GPS-Genauigkeit) an die Ziel-Linie,
+   gewinnen sie sofort – wenn die Spielleitung das beim Feld eingestellt hat. */
+let goalSent = false;
+function goalCheck() {
+  const g = G.game, gl = goalLine();
+  if (goalSent || !goalWins() || !gl || g?.status !== "running" || g.claim || me()?.role !== "runner" || !GPS.fresh(30000)) return;
+  const fix = GPS.fix, reach = Math.max(30, Math.min(fix.acc || 30, 60));
+  if (kmToLine(fix, gl.pts) * 1000 > reach) return;
+  goalSent = true; buzz([400, 100, 400, 100, 400]);
+  db.doc("games/" + G.code).update({ status: "escaped", endedAt: Date.now(), endedBy: "goal" })
+    .then(() => addEvent({ type: "escaped", goal: true, lat: fix.lat, lng: fix.lng }))
+    .catch(x => { console.error(x); goalSent = false; });
 }
 
 /* Live-Ping: Ist das gejagte Team außerhalb des Spielfelds, schickt sein Handy alle LIVE_EVERY ms
@@ -1142,7 +1190,7 @@ function update() {
   if (g.status !== "running") { drawMap(role); return; }
   const ph = phase(), now = Date.now();
   if (now >= ph.end && !g.claim && (g.host === myId || now > ph.end + 30000)) endGame();
-  if (role === "runner") { maybeAutoReveal(ph); pingAnswer(); liveTick(); } else radarAnswer();
+  if (role === "runner") { goalCheck(); maybeAutoReveal(ph); pingAnswer(); liveTick(); } else radarAnswer();
   const lives = livesFor(role);
   if (role === "hunter") { const sig = lives.filter(x => whyOf(x) === "out").map(x => x.id).join(); if (sig && sig !== G.liveSig) buzz([400, 150, 400, 150, 400]); G.liveSig = sig; }
 
@@ -1270,7 +1318,7 @@ async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true
 let feedSig = "";
 function renderFeed(role) {
   const feed = $("#feed"); if (!feed) return;
-  const vis = G.events.filter(e => (e.type !== "msg" || e.team === role || role === "lead") && (e.type !== "announce" || role === "lead" || e.to === "all" || e.to === role) && e.type !== "radarpos");
+  const vis = G.events.filter(e => e.type !== "field" && (e.type !== "msg" || e.team === role || role === "lead") && (e.type !== "announce" || role === "lead" || e.to === "all" || e.to === role) && e.type !== "radarpos");
   const sig = role + vis.map(e => e.id + e.at).join() + G.players.length;
   if (sig === feedSig && feed.childElementCount) return; feedSig = sig;
   const line = e => {
@@ -1292,7 +1340,7 @@ function renderFeed(role) {
       case "claim": return ["claim", "Zugriff?", `${who} meldet: Gefasst!`];
       case "rejected": return ["sys", "Abgelehnt", "Das gejagte Team bestreitet den Zugriff. Weiter geht's."];
       case "caught": return ["caught", "Gefasst", e.lead ? "Die Spielleitung hat das Spiel beendet: Die Jäger gewinnen." : `${nickOf(e.target)} hat das Team gestellt.`];
-      case "escaped": return ["reveal", "Entkommen", e.lead ? "Die Spielleitung hat das Spiel beendet: Die Gejagten gewinnen." : "Zeit abgelaufen. Flucht geglückt."];
+      case "escaped": return ["reveal", e.goal ? "Ziel erreicht" : "Entkommen", e.goal ? "Die Gejagten haben das Ziel erreicht und gewinnen!" : e.lead ? "Die Spielleitung hat das Spiel beendet: Die Gejagten gewinnen." : "Zeit abgelaufen. Flucht geglückt."];
       case "msg": return ["", role === "lead" ? `[${roleName(e.team)}] ${who}` : who, e.text];
       default: return ["sys", String(e.type), ""];
     }
@@ -1304,4 +1352,3 @@ function renderFeed(role) {
 
 setInterval(() => { if (G.game?.status === "running" || GPS.watch != null) update(); }, 1000);
 boot();
-loadField();

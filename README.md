@@ -1,6 +1,6 @@
 # Fahndung
 
-Web-App für eine Verfolgungsjagd mit Bus und Bahn: Ein Team flieht, alle anderen jagen.
+Web-App für eine Verfolgungsjagd mit Auto, Fahrrad und zu Fuß: Ein Team flieht, alle anderen jagen.
 Das Handy des gejagten Teams schickt automatisch seinen GPS-Standort an alle Jäger – anfangs im eingestellten Takt (z. B. alle 20 Min.), gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min.
 
 **Funktionen:** Spielcode und Einladungslink, Vorsprung, automatische GPS-Meldungen mit Ortsnamen,
@@ -24,6 +24,13 @@ Jäger-Joker (Sofortortung, Live-Blick 3 Min., Heiß-Kalt 5 Min.), installierbar
 3. Nach ein bis zwei Minuten läuft die App unter `https://<name>.github.io/<repo>/`.
 
 GPS funktioniert im Browser nur über HTTPS – GitHub Pages liefert das automatisch.
+
+## Spielfelder
+- Alle Spielfelder liegen im Ordner `felder/`: je eine KML-Datei plus ein Eintrag in `felder/index.json`
+  (`id`, `name`, `file`). Die Spielleitung wählt das Feld beim Anlegen oder in der Lobby.
+- Eine KML-Datei enthält: **ein Polygon** (Spielfeldgrenze), optional **eine Linie, deren Name mit „ZIEL“ beginnt**
+  (Ziel-Linie), weitere Linien (z. B. verbotene Straßen, nur zur Anzeige) und **einen Punkt** (Startpunkt).
+- Ist „Ziel-Linie erreicht = Sieg“ an, gewinnen die Gejagten, sobald ihr GPS bis auf etwa 30–60 m an der Ziel-Linie ist.
 
 ## Spielleitung und Codes
 - Wer ein Spiel anlegt, ist **Spielleitung** und spielt nicht mit. Die Spielleitung bekommt einen
