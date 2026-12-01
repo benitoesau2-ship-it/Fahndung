@@ -1,6 +1,6 @@
 # Fahndung
 
-Web-App für eine Verfolgungsjagd mit Auto, Fahrrad und zu Fuß: Ein Team flieht, alle anderen jagen.
+Web-App für eine Verfolgungsjagd: Ein Team flieht zu Fuß, alle anderen jagen (auch mit Auto oder Fahrrad).
 Das Handy des gejagten Teams schickt automatisch seinen GPS-Standort an alle Jäger – anfangs im eingestellten Takt (z. B. alle 20 Min.), gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min.
 
 **Funktionen:** Spielcode und Einladungslink, Vorsprung, automatische GPS-Meldungen mit Ortsnamen,
