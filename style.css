@@ -160,3 +160,15 @@ body{padding-top:max(20px,env(safe-area-inset-top,0px));padding-bottom:max(48px,
 .panel.lead{border-top:4px solid var(--ink)}
 .lead-roster li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 button.small{padding:4px 10px;font-size:.85rem;min-height:0}
+
+/* Joker */
+.jokers{display:grid;gap:8px}
+.jk{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.jk .note{font-size:.85rem}
+.jk-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.jk-col{display:grid;gap:6px;align-content:start;padding-top:8px;border-top:4px solid var(--runner)}
+.jk-col.hunter{border-top-color:var(--hunter)}
+.jk-row{display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
+.jk-name{flex:1;display:flex;flex-direction:column;min-width:0}
+.jk-name .note{font-size:.8rem}
+.jk-count{min-width:4.5rem;text-align:center;font-family:var(--f-mono);font-weight:700}

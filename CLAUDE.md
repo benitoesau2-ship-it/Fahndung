@@ -16,6 +16,13 @@ Antworten an den Nutzer auf Deutsch, einfach erklärt.
   ersetzen (Demo-Modus, Daten nur im Tab).
 - Lokal: `python3 -m http.server` im Projektordner, dann Playwright gegen `http://localhost:<port>/`.
 
+## Joker
+- Alle Joker stehen in `JOKERS` (app.js) mit Team, Dauer, `visible` (anderes Team sieht ihn, weil es sich daran halten muss)
+  und `blocks` (zählt als laufender Joker – pro Team nur einer gleichzeitig).
+- Welche Joker es gibt und wie viele, steht im Ereignis `jokerset` (Spielleitung, jederzeit änderbar). Gezogene Joker
+  sind Ereignisse `{type: "jk", kind}`; Funkstille deckt einen Takt ab (id `r<Takt>`).
+- Test: Joker-Gesamttest siehe Commit „Joker frei einstellbar“ (Playwright, Demo-Modus).
+
 ## Aufbau
 - `app.js`: ganze App (Spielleitung mit geheimem Link, Team-Codes in Sammlung `codes`, Joker beider Teams,
   Live-Ping außerhalb des Spielfelds, Meldetakt, Regeln im Spiel).
