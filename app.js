@@ -390,7 +390,8 @@ function renderGps() {
 function closeGame() {
   G.unsubs.forEach(u => { try { u(); } catch {} });
   if (G.map) { G.map.remove(); }
-  Object.assign(G, { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null, lead: false });
+  stopReplay();
+  Object.assign(G, { code: null, game: null, players: [], events: [], unsubs: [], built: null, map: null, layers: null, fitFor: null, lead: false, tracks: [], tracksUnsub: null });
 }
 function openGame(code) {
   if (G.code === code) return;
@@ -471,7 +472,7 @@ const lastReveal = () => { for (let i = G.events.length - 1; i >= 0; i--) if (G.
 
 function render() {
   if (!G.game) return;
-  ensureField();
+  ensureField(); ensureTracks();
   const js = JSON.stringify(jokerSet()); if (G.jsSig !== undefined && js !== G.jsSig) G.built = null; G.jsSig = js;
   const p = me();
   const key = viewKey();
@@ -592,9 +593,9 @@ function build(key) {
           h("div", null, h("span", { class: "label" }, "Flucht dauerte"), h("span", { class: "v" }, dur(Math.min(g.endedAt || g.caughtAt || Infinity, g.caughtAt || Infinity, g.startedAt + g.durationMin * 60000) - g.startedAt))),
           h("div", null, h("span", { class: "label" }, "Meldungen"), h("span", { class: "v" }, reveals.length)),
           h("div", null, h("span", { class: "label" }, "Strecke (Luftlinie)"), h("span", { class: "v" }, fmtKm(routeKm(reveals)))))),
-      h("div", { id: "map", class: "map" }),
+      replayPanel(),
       h("div", { class: "grid" }, feedPanel, roster)));
-    initMap(true);
+    stopReplay(); setTimeout(initReplay, 30);
     return;
   }
 
@@ -657,6 +658,111 @@ function fieldSelect(id, value) {
   return sel;
 }
 
+/* ---------- Rückblick (Animation aller Wege) ---------- */
+const gameEnded = () => ["caught", "escaped"].includes(G.game?.status);
+function ensureTracks() {
+  if (G.tracksUnsub || !G.code || !(isLead() || gameEnded())) return;
+  G.tracksUnsub = db.collection(`games/${G.code}/tracks`).onSnapshot(snap => {
+    G.tracks = snap.docs.map(d => ({ id: d.id, ...d.data() })); if (R.map) { replayBounds(false); drawReplay(); }
+  }, x => console.warn("Rückblick nicht ladbar", x));
+  G.unsubs.push(G.tracksUnsub);
+}
+const R = { map: null, layers: null, t: 0, playing: false, speed: 60, raf: 0, last: 0, drawnAt: 0 };
+function replayRange() {
+  const g = G.game, start = g.startedAt || Date.now();
+  const end = gameEnded() ? Math.min(g.endedAt || g.caughtAt || Infinity, g.caughtAt || Infinity, start + g.durationMin * 60000) : Math.min(Date.now(), start + g.durationMin * 60000);
+  return { start, end: Math.max(start + 60000, end) };
+}
+function replayPanel() {
+  const speeds = [[30, "½ Min./Sek."], [60, "1 Min./Sek."], [120, "2 Min./Sek."], [300, "5 Min./Sek."], [600, "10 Min./Sek."]];
+  return h("div", { class: "panel replay", id: "replay" },
+    h("h3", null, "Rückblick"),
+    h("p", { class: "note" }, "Alle Wege und Meldungen als Zeitraffer. Blau = Gejagte, Rot = Jäger, Punkte = offizielle Meldungen."),
+    h("div", { id: "replay-map", class: "map" }),
+    h("div", { class: "replay-ctl" },
+      h("button", { type: "button", id: "rp-play", onclick: () => R.playing ? pauseReplay() : playReplay() }, "▶ Abspielen"),
+      h("input", { type: "range", id: "rp-pos", min: "0", max: "1000", value: "0", "aria-label": "Zeitpunkt im Rückblick",
+        oninput: e => { const { start, end } = replayRange(); R.t = start + (end - start) * (+e.target.value / 1000); drawReplay(true); } }),
+      h("span", { id: "rp-time", class: "mono" }, "–"),
+      h("select", { id: "rp-speed", "aria-label": "Geschwindigkeit", onchange: e => { R.speed = +e.target.value; } },
+        ...speeds.map(([v, l]) => h("option", { value: v }, l)))),
+    h("ul", { id: "rp-ticker", class: "feed rp-ticker" }));
+}
+function initReplay() {
+  const el = $("#replay-map"); if (!el || !window.L) return;
+  if (R.map && R.map.getContainer() === el) { R.map.invalidateSize({ animate: false }); return; }
+  stopReplay(); if (R.map) { try { R.map.remove(); } catch {} }
+  R.map = L.map(el, { zoomControl: true, zoomAnimation: false, fadeAnimation: false }).setView([52.6, 10.5], 13);
+  addBaseLayers(R.map);
+  if (FIELD.loaded) {
+    const fs = FIELD.style || {}, edge = kmlColor(fs.line, { color: "#e61e1e", opacity: 1 });
+    L.polygon(FIELD.poly, { color: edge.color, weight: 2, fillOpacity: .06, interactive: false }).addTo(R.map);
+    const gl = goalLine(); if (gl) L.polyline(gl.pts, { color: "#ff8c1e", weight: 5, interactive: false }).addTo(R.map);
+  }
+  R.layers = L.layerGroup().addTo(R.map);
+  const { start, end } = replayRange();
+  R.speed = [30, 60, 120, 300, 600].reduce((b, v) => Math.abs((end - start) / v - 60000) < Math.abs((end - start) / b - 60000) ? v : b, 60); // ~1 Minute Abspielzeit
+  const sp = $("#rp-speed"); if (sp) sp.value = String(R.speed);
+  R.t = gameEnded() ? end : start;
+  replayBounds(true); drawReplay(true);
+  const m = R.map; setTimeout(() => { if (R.map === m && document.body.contains(m.getContainer())) m.invalidateSize(); }, 60);
+}
+function replayBounds(force) {
+  if (!R.map || (!force && R.fitted)) return;
+  const pts = [...G.tracks.flatMap(t => (t.pts || []).map(p => [p.a, p.o])), ...G.events.filter(e => e.type === "reveal" && e.lat != null).map(e => [e.lat, e.lng])];
+  if (!document.body.contains(R.map.getContainer())) return;
+  if (pts.length > 1) { R.map.fitBounds(pts, { padding: [24, 24], maxZoom: 16, animate: false }); R.fitted = true; }
+  else if (FIELD.loaded) R.map.fitBounds(FIELD.poly, { padding: [16, 16], animate: false });
+}
+function replayTicker(T) {
+  const el = $("#rp-ticker"); if (!el) return;
+  const txt = e => {
+    const k = jkKind(e);
+    if (k && JOKERS[k]) return `Joker „${JOKERS[k].name}“ (${roleName(JOKERS[k].team)})` + (e.text ? `: ${e.text}` : "");
+    switch (e.type) {
+      case "start": return "Start – Vorsprung läuft"; case "reveal": return `Meldung: ${e.place || fmtCoord(e)}` + (e.fog ? " (Nebel)" : "");
+      case "out": return `${nickOf(e.by)} hat das Spielfeld verlassen`; case "in": return `${nickOf(e.by)} ist zurück im Spielfeld`;
+      case "claim": return `${nickOf(e.by)} meldet: Gefasst!`; case "caught": return "Gefasst – die Jäger gewinnen";
+      case "escaped": return e.goal ? "Ziel erreicht – die Gejagten gewinnen" : "Die Gejagten gewinnen"; case "announce": return `Durchsage: ${e.text}`;
+      default: return null;
+    }
+  };
+  const items = G.events.filter(e => e.at <= T + 5000).map(e => [e, txt(e)]).filter(x => x[1]).slice(-4).reverse();
+  el.replaceChildren(...items.map(([e, t]) => h("li", { class: "sys" }, h("time", null, clock(e.at)), h("div", { class: "body" }, t))));
+}
+function drawReplay(force) {
+  if (!R.map || !R.layers || !document.body.contains(R.map.getContainer())) return;
+  const now = performance.now(); if (!force && now - R.drawnAt < 90) return; R.drawnAt = now;
+  const { start, end } = replayRange(), T = Math.max(start, Math.min(end, R.t));
+  R.layers.clearLayers();
+  for (const tr of G.tracks) {
+    const pts = (tr.pts || []).filter(p => p.t <= T).sort((a, b) => a.t - b.t); if (!pts.length) continue;
+    const runner = tr.role === "runner", col = runner ? "#1659c7" : "#c42b2b", last = pts[pts.length - 1];
+    if (pts.length > 1) L.polyline(pts.map(p => [p.a, p.o]), { color: col, weight: runner ? 4 : 3, opacity: .75 }).addTo(R.layers);
+    L.marker([last.a, last.o], { icon: pin(runner ? "run" : "hunt"), opacity: T - last.t > 3 * 60000 ? .5 : 1, zIndexOffset: runner ? 1000 : 0 })
+      .bindTooltip(nickOf(tr.id) !== "Jemand" ? nickOf(tr.id) : tr.nick || "?", { permanent: true, direction: "top", offset: [0, -10] }).addTo(R.layers);
+  }
+  G.events.filter(e => e.type === "reveal" && e.lat != null && e.at <= T).forEach(e =>
+    L.circleMarker([e.lat, e.lng], { radius: 5, color: "#fff", weight: 2, fillColor: "#1659c7", fillOpacity: 1 }).bindTooltip(`${clock(e.at)} · ${e.place || ""}`).addTo(R.layers));
+  const pos = $("#rp-pos"); if (pos && document.activeElement !== pos) pos.value = String(Math.round((T - start) / Math.max(1, end - start) * 1000));
+  const tl = $("#rp-time"); if (tl) tl.textContent = `${clock(T)} Uhr · ${dur(T - start)}`;
+  replayTicker(T);
+}
+function playReplay() {
+  if (!R.map) initReplay(); const { start, end } = replayRange();
+  if (R.t >= end - 1000) R.t = start;
+  R.playing = true; R.last = performance.now(); const b = $("#rp-play"); if (b) b.textContent = "❚❚ Pause";
+  const step = ts => {
+    if (!R.playing) return;
+    const { end } = replayRange(); R.t += (ts - R.last) * R.speed; R.last = ts;
+    if (R.t >= end) { R.t = end; drawReplay(true); pauseReplay(); return; }
+    drawReplay(); R.raf = requestAnimationFrame(step);
+  };
+  R.raf = requestAnimationFrame(step);
+}
+function pauseReplay() { R.playing = false; cancelAnimationFrame(R.raf); const b = $("#rp-play"); if (b) b.textContent = "▶ Abspielen"; }
+function stopReplay() { pauseReplay(); if (R.map) { try { R.map.remove(); } catch {} } Object.assign(R, { map: null, layers: null, fitted: false }); }
+
 /* ---------- Spielleitung ---------- */
 function announceForm() {
   return h("form", { onsubmit: async e => {
@@ -687,6 +793,7 @@ async function leadEnd(huntersWin) {
 }
 function buildLead(status, feedPanel) {
   const g = G.game, app = $("#app");
+  stopReplay();
   const codeBox = role => h("div", { class: "codebox " + role },
     h("div", { class: "cap" }, role === "runner" ? "Code für die Gejagten" : "Code für die Jäger"),
     h("div", { class: "code big", id: "code-" + role }, g.codes?.[role] || "–"),
@@ -723,7 +830,9 @@ function buildLead(status, feedPanel) {
     h("section", { class: "board", id: "board" }),
     h("div", { id: "claim" }),
     ...tabs("lead", status, [
-      { id: "map", label: "Karte", content: [h("div", { id: "map", class: "map" })] },
+      { id: "map", label: "Karte", content: [h("div", { id: "map", class: "map" }),
+        status === "running" ? h("details", { class: "panel replay-wrap", ontoggle: e => { if (e.target.open) setTimeout(initReplay, 30); else pauseReplay(); } },
+          h("summary", null, h("h3", null, "Rückblick abspielen")), replayPanel()) : null] },
       { id: "joker", label: "Joker", content: [h("div", { class: "panel lead" }, jokerEditor())] },
       { id: "spieler", label: "Spieler", content: [roster] },
       { id: "funk", label: "Funk", content: [feedPanel] },
@@ -916,29 +1025,32 @@ function drawField() {
 }
 
 /* ---------- Karte ---------- */
-function initMap(trail) {
-  const el = $("#map"); if (!el) return;
-  if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
-  G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
-  // Kartenansicht: Satellit (Standard) oder Straßenkarte, Umschalter oben rechts
-  const BASES = {
-    sat: () => L.layerGroup([
-      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, attribution: "Satellitenbild © Esri, Maxar, Earthstar Geographics" }),
-      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18 }),
-      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, opacity: .7 })]),
-    map: () => L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" })
-  };
-  let baseKey = LS.get("fahndung.base", "sat"), base = BASES[baseKey]().addTo(G.map);
+// Kartenansicht: Satellit (Standard) oder Straßenkarte, Umschalter oben rechts
+const BASES = {
+  sat: () => L.layerGroup([
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, attribution: "Satellitenbild © Esri, Maxar, Earthstar Geographics" }),
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18 }),
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, maxNativeZoom: 18, opacity: .7 })]),
+  map: () => L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" })
+};
+function addBaseLayers(map) {
+  let baseKey = LS.get("fahndung.base", "sat"), base = BASES[baseKey]().addTo(map);
   const Toggle = L.Control.extend({ options: { position: "topright" }, onAdd() {
     const btn = L.DomUtil.create("button", "maptoggle");
     btn.type = "button"; btn.textContent = baseKey === "sat" ? "Karte" : "Satellit";
     L.DomEvent.disableClickPropagation(btn);
     btn.addEventListener("click", () => {
-      G.map.removeLayer(base); baseKey = baseKey === "sat" ? "map" : "sat"; LS.set("fahndung.base", baseKey);
-      base = BASES[baseKey]().addTo(G.map); base.bringToBack?.(); btn.textContent = baseKey === "sat" ? "Karte" : "Satellit";
+      map.removeLayer(base); baseKey = baseKey === "sat" ? "map" : "sat"; LS.set("fahndung.base", baseKey);
+      base = BASES[baseKey]().addTo(map); base.bringToBack?.(); btn.textContent = baseKey === "sat" ? "Karte" : "Satellit";
     });
     return btn; } });
-  new Toggle().addTo(G.map);
+  new Toggle().addTo(map);
+}
+function initMap(trail) {
+  const el = $("#map"); if (!el) return;
+  if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
+  G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
+  addBaseLayers(G.map);
   G.layers = L.layerGroup().addTo(G.map); mapSig = ""; G.fieldLayer = null;
   G.trail = trail;
   drawField();
@@ -1092,16 +1204,28 @@ async function startGame(e) {
 }
 
 /* ---------- GPS-Ereignisse ---------- */
+/* Rückblick: Jedes Handy hängt alle 30 s seinen Standort an seinen Weg an (games/{code}/tracks/{id}).
+   Spieler bekommen die Wege erst nach Spielende, die Spielleitung schon während des Spiels. */
+async function appendTrack(fix) {
+  const p = me(); if (!p || !G.code) return;
+  const pt = { t: fix.t, a: +fix.lat.toFixed(5), o: +fix.lng.toFixed(5) }, ref = db.doc(`games/${G.code}/tracks/${myId}`);
+  try {
+    if (isLive && window.firebase?.firestore?.FieldValue) await ref.set({ nick: p.nick, role: p.role, pts: firebase.firestore.FieldValue.arrayUnion(pt) }, { merge: true });
+    else { const snap = await ref.get(); const d = exists(snap) ? snap.data() : {}; await ref.set({ nick: p.nick, role: p.role, pts: [...(d.pts || []), pt] }); }
+  } catch (x) { console.warn("Weg nicht gespeichert", x); }
+}
 function onFix() {
   const p = me();
   // Gejagte: Position für die Spielleitung (die Jäger sehen sie in der App nicht)
   if (G.game?.status === "running" && p?.role === "runner" && G.game.codes && Date.now() - GPS.lastShare > 30000) {
     GPS.lastShare = Date.now();
     updateMe({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+    appendTrack(GPS.fix);
   }
   if (G.game?.status === "running" && p?.role === "hunter" && LS.get("fahndung.shareHunters", true) && Date.now() - GPS.lastShare > 30000) {
     GPS.lastShare = Date.now();
     updateMe({ pos: { lat: GPS.fix.lat, lng: GPS.fix.lng, acc: GPS.fix.acc, t: GPS.fix.t } }).catch(() => {});
+    appendTrack(GPS.fix);
   }
   update();
 }

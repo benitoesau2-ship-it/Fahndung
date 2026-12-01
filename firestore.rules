@@ -24,6 +24,12 @@ service cloud.firestore {
         allow read: if true;
         allow write: if request.resource == null || request.resource.data.nick is string && request.resource.data.nick.size() <= 24;
       }
+      // Rückblick: Weg eines Spielers (Liste von Punkten { t, a, o })
+      match /tracks/{pid} {
+        allow read: if true;
+        allow write: if request.resource.data.keys().hasOnly(["nick","role","pts"])
+          && request.resource.data.pts is list && request.resource.data.pts.size() <= 3000;
+      }
       match /events/{eid} {
         allow read: if true;
         allow create, update: if request.resource.data.type is string && request.resource.data.at is number;

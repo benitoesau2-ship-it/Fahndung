@@ -26,6 +26,8 @@ Antworten an den Nutzer auf Deutsch, einfach erklärt.
 ## Aufbau
 - `app.js`: ganze App (Spielleitung mit geheimem Link, Team-Codes in Sammlung `codes`, Joker beider Teams,
   Live-Ping außerhalb des Spielfelds, Meldetakt, Regeln im Spiel).
+- Rückblick: Jedes Handy hängt alle 30 s seinen Standort an `games/{code}/tracks/{id}` (pts: {t,a,o}) an.
+  Spielleitung lädt die Wege schon im Spiel, Spieler erst nach Spielende (Animation mit Zeitachse).
 - `felder/`: Spielfelder als KML + `felder/index.json`. Polygon = Grenze, Linie mit Namen „ZIEL…“ = Ziel-Linie,
   Punkt = Start. Neues Feld: KML anlegen, in `index.json` eintragen, in `sw.js` (FILES) ergänzen.
 - `android/`, `ios/`, `capacitor.config.json`: native App mit Hintergrund-GPS (vorbereitet, noch ungetestet).
