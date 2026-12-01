@@ -206,3 +206,16 @@ details.manual[open] summary{margin-bottom:10px}
 .wrap > .top .pill{font-size:.74rem}
 .wrap > .top .btns{gap:6px}
 .wrap > .top button{padding:6px 12px}
+
+/* Rückblick */
+.replay{gap:10px}
+.replay-ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.replay-ctl input[type=range]{flex:1 1 160px;min-width:120px}
+.replay-ctl #rp-time{font-size:.85rem;color:var(--muted)}
+.replay-ctl select{width:auto}
+.rp-ticker li{grid-template-columns:3.2rem 1fr}
+details.replay-wrap > summary{cursor:pointer;list-style:none}
+details.replay-wrap > summary::-webkit-details-marker{display:none}
+details.replay-wrap > summary h3::before{content:"▸ "}
+details.replay-wrap[open] > summary h3::before{content:"▾ "}
+details.replay-wrap > .replay{border:0;padding:0;background:none}
