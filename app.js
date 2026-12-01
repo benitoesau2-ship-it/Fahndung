@@ -1,6 +1,6 @@
 "use strict";
 /* =========================================================================
-   Fahndung – Verfolgungsjagd mit Auto, Fahrrad und zu Fuß, GPS-Standortmeldungen
+   Fahndung – Verfolgungsjagd: Gejagte zu Fuß, Jäger mit Auto, Fahrrad oder zu Fuß; GPS-Standortmeldungen
    Daten: Firebase Firestore (Compat-SDK), Karte: Leaflet + OpenStreetMap
    ========================================================================= */
 
@@ -54,7 +54,7 @@ function chime() { // kurzes „Bimmeln“: drei helle Töne
     });
   } catch {}
 }
-const MODES = ["Auto", "Fahrrad", "Zu Fuß", "Steht / wartet"];
+const MODES = ["Geht", "Rennt", "Steht / wartet", "Versteckt sich"]; // Gejagte sind zu Fuß unterwegs
 
 /* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
 function memDB() {
@@ -356,10 +356,10 @@ function renderHome() {
       h("div", { class: "where" }, "Ein Team flieht. Alle anderen jagen."),
       h("div", { class: "row" },
         h("div", null, h("div", { class: "cap" }, "Nächste Standortmeldung in"), flaps("20:00", "big")),
-        h("div", { class: "meta" }, "Auto, Fahrrad oder zu Fuß · GPS meldet im Takt · Fassen = antippen"))),
+        h("div", { class: "meta" }, "Gejagte zu Fuß · Jäger auch mit Auto oder Rad · GPS meldet im Takt"))),
     gpsBar(),
     h("ul", { class: "rules" },
-      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und ist mit dem Auto, dem Fahrrad oder zu Fuß unterwegs."),
+      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und ist nur zu Fuß unterwegs. Die Jäger dürfen Auto, Fahrrad oder zu Fuß nutzen."),
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Joker"), "Beide Teams haben geheime Joker. Welche, seht ihr erst im Spiel – und nur eure eigenen."),
@@ -762,12 +762,13 @@ function rulesPanel(role, open) {
   return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
     h("summary", null, h("h3", null, "Regeln & Joker")),
     ...sec("Ablauf",
-      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds „${fieldName(gameFieldId())}“ (rote Linie auf der Karte) – mit dem Auto, dem Fahrrad oder zu Fuß.` + (FIELD.points[0] ? ` Start: ${FIELD.points[0].name}${FIELD.points[0].desc ? " – " + FIELD.points[0].desc : ""}.` : "")),
+      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds „${fieldName(gameFieldId())}“ (rote Linie auf der Karte) – nur zu Fuß.` + (FIELD.points[0] ? ` Start: ${FIELD.points[0].name}${FIELD.points[0].desc ? " – " + FIELD.points[0].desc : ""}.` : "")),
       goalLine() ? li("Ziel", goalWins() ? `Erreichen die Gejagten die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}), gewinnen sie sofort. Die App erkennt das automatisch, sobald das GPS der Gejagten auf etwa 30–60 m dran ist.` : `Die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}) bestimmt den Meldetakt: Je näher die Gejagten kommen, desto öfter melden sie sich.`) : null,
       li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
       li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
       li("Überfällig", `Kommt eine fällige Meldung nicht innerhalb von ${grace} Min. (bei kurzem Takt höchstens nach dem halben Takt), sehen alle „Meldung überfällig“. Die Meldung wird nachgeholt, sobald die App der Gejagten wieder offen ist und GPS hat.`),
       li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen."),
+      li("Fortbewegung", "Gejagte: nur zu Fuß (gehen oder rennen). Jäger: Auto, Fahrrad oder zu Fuß."),
       role === "hunter" ? li("Jäger untereinander", "Ihr seht euch gegenseitig auf der Karte, wenn „Meine Position mit den anderen Jägern teilen“ an ist.") : null,
       li("Zugriff", "Wer die Gejagten berührt, drückt „Gefasst!“. Die Gejagten bestätigen in ihrer App – oder bestreiten, dann geht die Jagd weiter."),
       li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten." + (goalWins() && goalLine() ? " Erreichen sie vorher das Ziel, gewinnen sie sofort." : "")),
@@ -978,7 +979,7 @@ function runnerPanel() {
       h("div", { class: "fields" },
         h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Wesendorf, Edeka-Parkplatz" })),
         h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Wahrenholz" }))),
-      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. roter Golf / zwei Fahrräder" })),
+      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. Feldweg am Waldrand / rote Jacke" })),
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"))),
     h("div", { id: "r-track", hidden: true },
@@ -1020,7 +1021,7 @@ function chatForm(role) {
     inp.value = ""; try { await addEvent({ type: "msg", team: role, text }); } catch { inp.value = text; }
   } },
     h("label", { class: "f" }, role === "runner" ? "Teamfunk (nur euer Team)" : "Jägerfunk (nur Jäger)",
-      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Wir parken hinterm Wald?" : "z. B. Ich fahre die K7 hoch" }),
+      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Wir gehen am Bach entlang?" : "z. B. Ich fahre die K7 hoch" }),
         h("button", { type: "submit", class: "ghost" }, "Senden"))));
 }
 
@@ -1154,7 +1155,7 @@ const JOKERS = {
   cloak:  { team: "hunter", name: "Tarnkappe", min: 15, blocks: true, short: "{m} Min. unsichtbar fürs Radar",
             desc: "Ziehen die Gejagten in den nächsten {m} Minuten ein Radar, sehen sie bei euch nur „kein Standort“." },
   freeze: { team: "hunter", name: "Eiszeit", min: 5, blocks: true, visible: true, short: "Gejagte {m} Min. stehen bleiben",
-            desc: "Die Gejagten müssen {m} Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen." },
+            desc: "Die Gejagten müssen {m} Minuten dort bleiben, wo sie gerade sind – nicht weitergehen." },
   ask:    { team: "hunter", name: "Verhör", visible: true, input: "Eure Ja/Nein-Frage an die Gejagten:", short: "Eine Ja/Nein-Frage",
             desc: "Ihr stellt eine Ja/Nein-Frage, die die Gejagten ehrlich in der App beantworten müssen." },
   route:  { team: "hunter", name: "Routen-Frage", visible: true, short: "Welche Straße als Nächstes?",
@@ -1507,7 +1508,7 @@ function jokerBoard(role, now) {
     : box("meta", `Stopp!: Die Jäger stehen noch ${dur(u.at + uMs(u) - now)}.`));
   for (const u of run("car")) out.push(role === "hunter" ? box("alert", `AUTO EINGEFROREN! Noch ${dur(u.at + uMs(u) - now)}`, "Kein Auto fahren – nur Fahrrad oder zu Fuß.")
     : box("meta", `Auto einfrieren: Die Jäger dürfen noch ${dur(u.at + uMs(u) - now)} nicht Auto fahren.`));
-  for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
+  for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht weitergehen – bleibt, wo ihr seid.")
     : box("meta", `Eiszeit: Die Gejagten stehen noch ${dur(u.at + uMs(u) - now)}.`));
   if (role !== "hunter" && trackLeft() > 0) out.push(box(role === "runner" ? "alert" : "meta", `Spurenleser: noch ${trackLeft()} Meldung(en) mit Fortbewegung und Richtung`,
     role === "runner" ? "Tragt unten eure Richtung ein und haltet „Womit seid ihr unterwegs?“ aktuell." : ""));
@@ -1548,7 +1549,7 @@ function jokerLine(e, kind, role, who) {
     ping: "Die Gejagten melden sich sofort.", peek: `Live-Standort der Gejagten bis ${until} Uhr.`, hot: `Abstand zu den Gejagten bis ${until} Uhr.`,
     turbo: `Halber Meldetakt bis ${until} Uhr.`, jam: "Ein laufender Grenzgänger der Gejagten ist sofort vorbei (falls einer läuft).", cloak: `Unsichtbar fürs Radar bis ${until} Uhr.`,
     track: own ? "Die nächsten 3 Meldungen kommen mit Fortbewegung und Richtung." : "Bei euren nächsten 3 Meldungen müsst ihr Fortbewegung und Richtung angeben.",
-    freeze: own ? `Die Gejagten müssen bis ${until} Uhr stehen bleiben.` : `EISZEIT! Ihr müsst bis ${until} Uhr stehen bleiben – nicht fahren, nicht laufen.`,
+    freeze: own ? `Die Gejagten müssen bis ${until} Uhr stehen bleiben.` : `EISZEIT! Ihr müsst bis ${until} Uhr stehen bleiben – nicht weitergehen.`,
     ask: own ? `„${e.text}“` : `„${e.text}“ – antwortet mit Ja oder Nein.`, route: own ? "Welche Straße nehmen die Gejagten als Nächstes?" : "Welche Straße nehmt ihr als Nächstes? Antwortet ehrlich.",
   }[kind] || "";
   return [own ? "sys" : "claim", d.name, (own ? `${who}: ` : "") + txt + (own && role !== "lead" && !d.visible ? " Das andere Team sieht nur „Joker gezogen.“" : "")];

@@ -1,7 +1,7 @@
 # Fahndung – Hinweise für Claude
 
 Web-App (GitHub Pages: https://benitoesau2-ship-it.github.io/Fahndung/ – großes F!) für eine Verfolgungsjagd
-mit Auto, Fahrrad und zu Fuß. Kein Bus/Bahn. Spielstand in Firebase/Firestore (`config.js`).
+zu Fuß (Gejagte) bzw. mit Auto, Fahrrad oder zu Fuß (Jäger). Kein Bus/Bahn. Spielstand in Firebase/Firestore (`config.js`).
 Antworten an den Nutzer auf Deutsch, einfach erklärt.
 
 ## Arbeitsweise (vom Nutzer so gewünscht)
