@@ -54,7 +54,7 @@ function chime() { // kurzes „Bimmeln“: drei helle Töne
     });
   } catch {}
 }
-const MODES = ["Geht", "Rennt", "Steht / wartet", "Versteckt sich"]; // Gejagte sind zu Fuß unterwegs
+const MODES = ["Geht", "Rennt", "Steht / wartet", "Versteckt sich", "Fahrrad (nur mit Joker)"]; // Gejagte sind zu Fuß unterwegs
 
 /* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
 function memDB() {
@@ -819,8 +819,8 @@ function rulesPanel(role, open) {
       li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
       li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
       li("Überfällig", `Kommt eine fällige Meldung nicht innerhalb von ${grace} Min. (bei kurzem Takt höchstens nach dem halben Takt), sehen alle „Meldung überfällig“. Die Meldung wird nachgeholt, sobald die App der Gejagten wieder offen ist und GPS hat.`),
-      li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen."),
-      li("Fortbewegung", "Gejagte: nur zu Fuß (gehen oder rennen). Jäger: Auto, Fahrrad oder zu Fuß."),
+      li("Spielfeld", "Verlassen die Gejagten das Spielfeld, sehen alle Jäger ihren Standort live (etwa alle 10 Sekunden) – so lange, bis sie wieder drin sind. Im Protokoll steht „Spielfeld verlassen“ und „Zurück im Feld“. Ungenaues GPS direkt an der Grenze zählt noch nicht als draußen. Straßen und Wege, die genau auf der Grenze liegen, gehören noch zum Spielfeld."),
+      li("Fortbewegung", "Gejagte: nur zu Fuß (gehen oder rennen) – Fahrrad nur mit dem Fahrrad-Joker. Jäger: Auto, Fahrrad oder zu Fuß."),
       role === "hunter" ? li("Jäger untereinander", "Ihr seht euch gegenseitig auf der Karte, wenn „Meine Position mit den anderen Jägern teilen“ an ist.") : null,
       li("Zugriff", "Wer die Gejagten berührt, drückt „Gefasst!“. Die Gejagten bestätigen in ihrer App – oder bestreiten, dann geht die Jagd weiter."),
       li("Spielende", "Läuft die Zeit ab, ohne dass die Gejagten gefasst wurden, gewinnen die Gejagten." + (goalWins() && goalLine() ? " Erreichen sie vorher das Ziel, gewinnen sie sofort." : "")),
@@ -840,7 +840,7 @@ function routeKm(reveals) { let d = 0; const pts = reveals.filter(r => r.lat != 
    Jedes Spiel merkt sich sein Feld im Ereignis "field" ({ fieldId, goalWins }).
    Ältere Spiele ohne dieses Ereignis bekommen das erste Feld der Liste. */
 const FIELD = { id: null, poly: null, lines: [], points: [], name: "", desc: "", loaded: false };
-let FIELDS = [{ id: "mueden-hohne", name: "Müden – Hohne", file: "felder/mueden-hohne.kml" }];
+let FIELDS = [{ id: "wesendorf", name: "Wesendorf", file: "felder/wesendorf.kml" }];
 const fieldsReady = fetch("felder/index.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : null)
   .then(list => { if (Array.isArray(list) && list.length) FIELDS = list; }).catch(() => {});
 const fieldSetup = () => G.events.find(e => e.id === "field") || null;
@@ -1200,6 +1200,8 @@ const JOKERS = {
             desc: "Alle Jäger müssen {m} Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen. Nicht ruckartig bremsen und nicht auf der Fahrbahn halten: Wer gerade Auto fährt, fährt ruhig weiter bis zur nächsten sicheren Haltemöglichkeit (Parkplatz, Haltebucht, Einfahrt) und hält dort." },
   car:    { team: "runner", name: "Auto einfrieren", min: 10, blocks: true, visible: true, short: "Jäger {m} Min. ohne Auto",
             desc: "{m} Minuten lang dürfen die Jäger nicht Auto fahren – nur Fahrrad oder zu Fuß. Nicht ruckartig bremsen und nicht auf der Fahrbahn halten: Wer gerade Auto fährt, fährt ruhig weiter bis zur nächsten sicheren Haltemöglichkeit (Parkplatz, Haltebucht, Einfahrt) und hält dort. Dort bleibt das Auto stehen." },
+  bike:   { team: "runner", name: "Fahrrad", min: 10, blocks: true, visible: true, short: "{m} Min. Fahrrad fahren",
+            desc: "{m} Minuten lang dürft ihr Fahrrad fahren statt nur zu Fuß zu gehen. Danach geht es wieder zu Fuß weiter." },
   ping:   { team: "hunter", name: "Sofortortung", short: "Sofort eine Extra-Meldung",
             desc: "Das Handy der Gejagten schickt sofort eine Extra-Meldung. Ist ihre App gerade zu, wird sie bis 15 Minuten danach nachgeholt." },
   peek:   { team: "hunter", name: "Live-Blick", min: 3, blocks: true, short: "{m} Min. live sehen",
@@ -1567,6 +1569,8 @@ function jokerBoard(role, now) {
   const run = k => jkUses(k).filter(u => now < u.at + uMs(u));
   for (const u of run("stop")) out.push(role === "hunter" ? box("alert", `STOPP! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht ruckartig bremsen! Im Auto: ruhig bis zur nächsten sicheren Haltemöglichkeit (Parkplatz, Haltebucht, Einfahrt) fahren und dort anhalten. Dann nicht fahren, nicht laufen.")
     : box("meta", `Stopp!: Die Jäger stehen noch ${dur(u.at + uMs(u) - now)}.`));
+  for (const u of run("bike")) out.push(role === "runner" ? box("alert gift", `FAHRRAD ERLAUBT: noch ${dur(u.at + uMs(u) - now)}`, "Danach geht es wieder zu Fuß weiter.")
+    : box("meta", `Fahrrad-Joker: Die Gejagten dürfen noch ${dur(u.at + uMs(u) - now)} Fahrrad fahren.`));
   for (const u of run("car")) out.push(role === "hunter" ? box("alert", `AUTO EINGEFROREN! Noch ${dur(u.at + uMs(u) - now)}`, "Nicht ruckartig bremsen! Ruhig bis zur nächsten sicheren Haltemöglichkeit (Parkplatz, Haltebucht, Einfahrt) fahren, dort anhalten und das Auto stehen lassen – weiter nur mit Fahrrad oder zu Fuß.")
     : box("meta", `Auto einfrieren: Die Jäger dürfen noch ${dur(u.at + uMs(u) - now)} nicht Auto fahren.`));
   for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht weitergehen – bleibt, wo ihr seid.")
@@ -1606,6 +1610,7 @@ function jokerLine(e, kind, role, who) {
     radar: `Standorte der Jäger ${Math.round(uMs(e) / MINUTE)} Min. auf der Karte der Gejagten (bis ${until} Uhr).`, fog: "Die nächste Meldung zeigt nur ungefähr, wo die Gejagten sind.",
     breath: "Der laufende Meldetakt dauert doppelt so lange.", camo: "Die nächste Meldung kommt ohne Fortbewegung und Richtung.",
     stop: own ? `Die Jäger müssen bis ${until} Uhr stehen bleiben.` : `STOPP! Ihr müsst bis ${until} Uhr stehen bleiben. Im Auto nicht ruckartig bremsen – nächste sichere Haltemöglichkeit nehmen.`,
+    bike: own ? `Die Gejagten dürfen bis ${until} Uhr Fahrrad fahren.` : `Die Gejagten dürfen bis ${until} Uhr Fahrrad fahren.`,
     car: own ? `Die Jäger dürfen bis ${until} Uhr nicht Auto fahren.` : `AUTO EINGEFROREN! Ihr dürft bis ${until} Uhr nicht Auto fahren – nur Fahrrad oder zu Fuß. Nicht ruckartig bremsen – nächste sichere Haltemöglichkeit nehmen.`,
     ping: "Die Gejagten melden sich sofort.", peek: `Live-Standort der Gejagten bis ${until} Uhr.`, hot: `Abstand zu den Gejagten bis ${until} Uhr.`,
     turbo: `Halber Meldetakt bis ${until} Uhr.`, jam: "Ein laufender Grenzgänger der Gejagten ist sofort vorbei (falls einer läuft).", cloak: `Unsichtbar fürs Radar bis ${until} Uhr.`,
