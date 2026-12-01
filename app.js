@@ -36,6 +36,24 @@ function km(a, b) { const R = 6371, r = x => x * Math.PI / 180; const dLat = r(b
 const fmtKm = d => d < 1 ? `${Math.round(d * 1000)} m` : `${d.toFixed(d < 10 ? 1 : 0).replace(".", ",")} km`;
 const fmtCoord = p => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
 const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
+/* Ton: Browser erlauben Töne erst nach einer Berührung der Seite. Deshalb wird der Ton beim ersten Tippen
+   „freigeschaltet“ und kann danach jederzeit abgespielt werden, solange die App offen ist. */
+let audioCtx = null;
+function unlockAudio() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch {} }
+document.addEventListener("pointerdown", unlockAudio, { passive: true });
+document.addEventListener("keydown", unlockAudio);
+function chime() { // kurzes „Bimmeln“: drei helle Töne
+  window.__chimes = (window.__chimes || 0) + 1;
+  try {
+    unlockAudio(); const c = audioCtx; if (!c) return; const t = c.currentTime;
+    [988, 1319, 1976].forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain(), s0 = t + i * 0.16;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, s0); g.gain.exponentialRampToValueAtTime(0.4, s0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, s0 + 0.6);
+      o.connect(g).connect(c.destination); o.start(s0); o.stop(s0 + 0.65);
+    });
+  } catch {}
+}
 const MODES = ["Auto", "Fahrrad", "Zu Fuß", "Steht / wartet"];
 
 /* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
@@ -386,8 +404,10 @@ function openGame(code) {
   }, onErr));
   G.unsubs.push(db.collection(`games/${code}/players`).onSnapshot(s => { G.players = s.docs.map(d => ({ id: d.id, ...d.data() })); render(); }, onErr));
   G.unsubs.push(db.collection(`games/${code}/events`).onSnapshot(s => {
-    const before = G.events.length;
+    const before = G.events.length, known = new Set(G.events.map(e => e.id));
     G.events = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.at - b.at);
+    // Neuer Joker von der Spielleitung fürs eigene Team: bimmeln + vibrieren
+    if (before && !isLead() && G.events.some(e => !known.has(e.id) && e.type === "jkgive" && e.delta > 0 && e.team === me()?.role)) { chime(); buzz([200, 100, 200, 100, 400]); }
     if (before && G.events.length > before && me()?.role === "hunter" && G.events.at(-1).type === "reveal") buzz([120, 80, 120]);
     if (before && G.events.length > before && !isLead() && G.events.at(-1).type === "announce" && ["all", me()?.role].includes(G.events.at(-1).to)) buzz([300, 120, 300]);
     render();
@@ -1358,6 +1378,9 @@ function update() {
     } else kids.push(h("div", null, h("div", { class: "cap" }, "Zuletzt gesehen"), h("div", { class: "where" }, ph.hunting ? "Noch keine Meldung" : "Unbekannt")));
     const ann = [...G.events].reverse().find(e => e.type === "announce" && (e.to === "all" || e.to === role));
     if (ann && now - ann.at < 10 * 60000) kids.push(h("div", { class: "live-box" }, h("div", { class: "cap" }, `📢 Spielleitung · ${clock(ann.at)} Uhr`), h("div", { class: "meta" }, ann.text)));
+    const gift = [...G.events].reverse().find(e => e.type === "jkgive" && e.delta > 0 && e.team === role);
+    if (gift && now - gift.at < 60000) kids.push(h("div", { class: "live-box" }, h("div", { class: "alert gift" }, `🎁 Neuer Joker von der Spielleitung: ${JOKERS[gift.kind]?.name || gift.kind}` + (gift.delta > 1 ? ` (+${gift.delta})` : "")),
+      h("div", { class: "meta" }, "Steht unten bei euren Jokern bereit.")));
     kids.push(...jokerBoard(role, now));
     const rl = radarLeft(now);
     if (rl > 0 && role === "runner") {
