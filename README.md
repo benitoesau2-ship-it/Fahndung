@@ -25,6 +25,13 @@ Jäger-Joker (Sofortortung, Live-Blick 3 Min., Heiß-Kalt 5 Min.), installierbar
 
 GPS funktioniert im Browser nur über HTTPS – GitHub Pages liefert das automatisch.
 
+## Spielfelder
+- Alle Spielfelder liegen im Ordner `felder/`: je eine KML-Datei plus ein Eintrag in `felder/index.json`
+  (`id`, `name`, `file`). Die Spielleitung wählt das Feld beim Anlegen oder in der Lobby.
+- Eine KML-Datei enthält: **ein Polygon** (Spielfeldgrenze), optional **eine Linie, deren Name mit „ZIEL“ beginnt**
+  (Ziel-Linie), weitere Linien (z. B. verbotene Straßen, nur zur Anzeige) und **einen Punkt** (Startpunkt).
+- Ist „Ziel-Linie erreicht = Sieg“ an, gewinnen die Gejagten, sobald ihr GPS bis auf etwa 30–60 m an der Ziel-Linie ist.
+
 ## Spielleitung und Codes
 - Wer ein Spiel anlegt, ist **Spielleitung** und spielt nicht mit. Die Spielleitung bekommt einen
   **Code für die Jäger** und einen **Code für die Gejagten** (je 6 Zeichen) und verteilt sie.
