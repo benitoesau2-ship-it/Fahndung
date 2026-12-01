@@ -658,6 +658,31 @@ function fieldSelect(id, value) {
   return sel;
 }
 
+/* ---------- QR-Codes für die Team-Codes ----------
+   Der QR-Code enthält den Beitritts-Link (…#/join/CODE). Bibliothek: qrcode.js (qrcode-generator, MIT). */
+const joinUrl = role => location.href.split("#")[0] + "#/join/" + (G.game?.codes?.[role] || "");
+function qrSvg(text) {
+  try { if (!window.qrcode) return ""; const q = qrcode(0, "M"); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true, alt: "QR-Code" }); }
+  catch (x) { console.warn(x); return ""; }
+}
+function renderQr(role) {
+  const el = $("#qr-" + role), code = G.game?.codes?.[role]; if (!el || !code || el.dataset.code === code) return;
+  el.dataset.code = code; el.innerHTML = qrSvg(joinUrl(role));
+}
+function showQrBig(role) {
+  const code = G.game?.codes?.[role]; if (!code) return;
+  const close = () => ov.remove();
+  const ov = h("div", { class: "qr-overlay", role: "dialog", "aria-label": "QR-Code", onclick: close },
+    h("div", { class: "qr-card " + role, onclick: e => e.stopPropagation() },
+      h("p", { class: "label" }, role === "runner" ? "Gejagte" : "Jäger", " · ", G.game.name),
+      h("div", { class: "qr-big" }),
+      h("div", { class: "code big" }, code),
+      h("p", { class: "note" }, "Mit der Kamera scannen, dann nur noch Spitznamen eingeben."),
+      h("button", { type: "button", onclick: close }, "Schließen")));
+  ov.querySelector(".qr-big").innerHTML = qrSvg(joinUrl(role));
+  document.body.append(ov);
+}
+
 /* ---------- Rückblick (Animation aller Wege) ---------- */
 const gameEnded = () => ["caught", "escaped"].includes(G.game?.status);
 function ensureTracks() {
@@ -799,7 +824,9 @@ function buildLead(status, feedPanel) {
     h("div", { class: "code big", id: "code-" + role }, g.codes?.[role] || "–"),
     h("div", { class: "btns" },
       h("button", { class: "ghost", onclick: e => shareLink(e.currentTarget, "#/join/" + G.game.codes[role], `Du bist ${role === "runner" ? "gejagt" : "Jäger"} bei „${G.game.name}“ – Code ${G.game.codes[role]}`) }, "Teilen"),
-      h("button", { class: "ghost", onclick: e => arm("code-" + role, e.currentTarget, "Neuer Code", () => regenCode(role, e.currentTarget)) }, "Neuer Code")));
+      h("button", { class: "ghost", onclick: e => arm("code-" + role, e.currentTarget, "Neuer Code", () => regenCode(role, e.currentTarget)) }, "Neuer Code")),
+    h("button", { type: "button", class: "qr", id: "qr-" + role, title: "QR-Code groß anzeigen", "aria-label": `QR-Code für ${role === "runner" ? "die Gejagten" : "die Jäger"} groß anzeigen`, onclick: () => showQrBig(role) }),
+    h("p", { class: "note" }, "Mit der Handykamera scannen – man landet direkt beim Beitreten. Antippen = groß anzeigen."));
   const newLead = LS.get("fahndung.newLead", null) === G.code;
   if (newLead) LS.set("fahndung.newLead", null);
   const leadLinkBtn = h("button", { class: newLead ? "" : "ghost", onclick: e => shareLink(e.currentTarget, `#/lead/${G.code}/${LS.get(leadKey(G.code), "")}`, `Spielleitung „${G.game.name}“`) }, "Spielleitungs-Link sichern");
@@ -858,7 +885,7 @@ function renderLeadRoster() {
 function updateLead() {
   const g = G.game, now = Date.now();
   renderLeadRoster(); updateJokerEditor(); updateBadges("lead");
-  for (const r of ["hunter", "runner"]) { const c = $("#code-" + r); if (c && g.codes) c.textContent = g.codes[r]; }
+  for (const r of ["hunter", "runner"]) { const c = $("#code-" + r); if (c && g.codes) c.textContent = g.codes[r]; renderQr(r); }
   const lh = $("#lobby-hint");
   if (lh) { const r = G.players.filter(x => x.role === "runner").length, hu = G.players.length - r;
     lh.textContent = !r ? "Noch keine Gejagten beigetreten." : !hu ? "Noch keine Jäger beigetreten." : `${r} gejagt, ${hu} Jäger. Bereit zum Start.`;

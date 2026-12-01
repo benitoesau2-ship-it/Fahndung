@@ -219,3 +219,11 @@ details.replay-wrap > summary::-webkit-details-marker{display:none}
 details.replay-wrap > summary h3::before{content:"▸ "}
 details.replay-wrap[open] > summary h3::before{content:"▾ "}
 details.replay-wrap > .replay{border:0;padding:0;background:none}
+
+/* QR-Codes */
+button.qr{display:block;width:150px;max-width:100%;aspect-ratio:1;padding:6px;background:#fff;border:1px solid var(--line);border-radius:6px;cursor:zoom-in}
+button.qr svg,.qr-big svg{display:block;width:100%;height:100%}
+.qr-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px}
+.qr-card{background:var(--surface);color:var(--ink);border-radius:10px;padding:18px;display:grid;gap:10px;justify-items:center;width:min(420px,100%);border-top:6px solid var(--hunter)}
+.qr-card.runner{border-top-color:var(--runner)}
+.qr-big{width:min(320px,80vw);aspect-ratio:1;background:#fff;padding:10px;border-radius:6px}
