@@ -743,7 +743,7 @@ function rulesPanel(role, open) {
       li("App offen lassen", NATIVE ? "Die App sendet auch im Hintergrund. Nicht komplett schließen (nicht wegwischen) und GPS anlassen." : "Im Browser gibt es kein GPS im Hintergrund: Lasst die App offen und das Display an, vor allem bei den Gejagten.")),
     ...sec("Joker allgemein",
       li("Ziehen", "Zweimal auf den Joker-Knopf tippen. Jeder Joker gilt für das ganze Team, nicht pro Person."),
-      li("Geheim", "Das andere Team weiß nicht, welche Joker ihr habt. Zieht ihr einen, sieht es im Protokoll nur „Joker gezogen.“ – nicht welcher, nicht von wem und nicht wie lange. Ausnahme: Joker, an die sich das andere Team halten muss (z. B. Stopp!, Eiszeit, Verhör), sieht es im Klartext."),
+      li("Geheim", "Das andere Team weiß nicht, welche Joker ihr habt. Zieht ihr einen, sieht es im Protokoll nur „Joker gezogen.“ – nicht welcher, nicht von wem und nicht wie lange. Ausnahme: Joker, an die sich das andere Team halten muss (z. B. Stopp!, Auto einfrieren, Eiszeit, Verhör), sieht es im Klartext."),
       li("Von der Spielleitung", "Die Spielleitung legt vor dem Spiel fest, welche Joker es gibt, und kann während des Spiels weitere vergeben. Ihr seht dann eine Nachricht im Protokoll."),
       li("Einer auf einmal", "Ihr könnt immer nur einen Joker gleichzeitig laufen haben. Der nächste geht erst, wenn der laufende vorbei ist." + (role === "hunter" ? " Eure Joker gehen erst nach dem Vorsprung." : ""))),
     ...(role === "lead" ? [...runnerJ, ...hunterJ] : role === "hunter" ? hunterJ : runnerJ)); // Joker des anderen Teams bleiben geheim
@@ -1105,8 +1105,8 @@ const JOKERS = {
             desc: "Bei eurer nächsten Meldung sehen die Jäger weder Fortbewegung noch Richtung noch Hinweis." },
   stop:   { team: "runner", name: "Stopp!", ms: 5 * MINUTE, blocks: true, visible: true, short: "Jäger 5 Min. stehen bleiben",
             desc: "Alle Jäger müssen 5 Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen. Wer gerade fährt, hält an der nächsten sicheren Stelle." },
-  block:  { team: "runner", name: "Straßensperre", ms: 20 * MINUTE, blocks: true, visible: true, input: "Welche Straße dürfen die Jäger 20 Minuten nicht befahren?", short: "Jäger meiden 20 Min. eine Straße",
-            desc: "Ihr nennt eine Straße, die die Jäger 20 Minuten lang nicht befahren dürfen (überqueren ist erlaubt)." },
+  car:    { team: "runner", name: "Auto einfrieren", ms: 10 * MINUTE, blocks: true, visible: true, short: "Jäger 10 Min. ohne Auto",
+            desc: "10 Minuten lang dürfen die Jäger nicht Auto fahren – nur Fahrrad oder zu Fuß. Wer gerade fährt, hält an der nächsten sicheren Stelle und lässt das Auto stehen." },
   ping:   { team: "hunter", name: "Sofortortung", short: "Sofort eine Extra-Meldung",
             desc: "Das Handy der Gejagten schickt sofort eine Extra-Meldung. Ist ihre App gerade zu, wird sie bis 15 Minuten danach nachgeholt." },
   peek:   { team: "hunter", name: "Live-Blick", ms: 3 * MINUTE, blocks: true, short: "3 Min. live sehen",
@@ -1431,8 +1431,8 @@ function jokerBoard(role, now) {
   const run = k => jkUses(k).filter(u => now < u.at + JOKERS[k].ms);
   for (const u of run("stop")) out.push(role === "hunter" ? box("alert", `STOPP! Ihr müsst noch ${dur(u.at + JOKERS.stop.ms - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
     : box("meta", `Stopp!: Die Jäger stehen noch ${dur(u.at + JOKERS.stop.ms - now)}.`));
-  for (const u of run("block")) out.push(role === "hunter" ? box("alert", `STRASSENSPERRE: „${u.text}“`, `Bis ${until(u)} Uhr nicht befahren (überqueren ist erlaubt).`)
-    : box("meta", `Straßensperre „${u.text}“ für die Jäger bis ${until(u)} Uhr.`));
+  for (const u of run("car")) out.push(role === "hunter" ? box("alert", `AUTO EINGEFROREN! Noch ${dur(u.at + JOKERS.car.ms - now)}`, "Kein Auto fahren – nur Fahrrad oder zu Fuß.")
+    : box("meta", `Auto einfrieren: Die Jäger dürfen noch ${dur(u.at + JOKERS.car.ms - now)} nicht Auto fahren.`));
   for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + JOKERS.freeze.ms - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
     : box("meta", `Eiszeit: Die Gejagten stehen noch ${dur(u.at + JOKERS.freeze.ms - now)}.`));
   if (role !== "hunter" && trackLeft() > 0) out.push(box(role === "runner" ? "alert" : "meta", `Spurenleser: noch ${trackLeft()} Meldung(en) mit Fortbewegung und Richtung`,
@@ -1470,7 +1470,7 @@ function jokerLine(e, kind, role, who) {
     radar: `Standorte der Jäger 10 Min. auf der Karte der Gejagten (bis ${until} Uhr).`, fog: "Die nächste Meldung zeigt nur ungefähr, wo die Gejagten sind.",
     breath: "Der laufende Meldetakt dauert doppelt so lange.", camo: "Die nächste Meldung kommt ohne Fortbewegung und Richtung.",
     stop: own ? `Die Jäger müssen bis ${until} Uhr stehen bleiben.` : `STOPP! Ihr müsst bis ${until} Uhr stehen bleiben – nicht fahren, nicht laufen.`,
-    block: own ? `„${e.text}“ ist für die Jäger bis ${until} Uhr gesperrt.` : `„${e.text}“ dürft ihr bis ${until} Uhr nicht befahren.`,
+    car: own ? `Die Jäger dürfen bis ${until} Uhr nicht Auto fahren.` : `AUTO EINGEFROREN! Ihr dürft bis ${until} Uhr nicht Auto fahren – nur Fahrrad oder zu Fuß.`,
     ping: "Die Gejagten melden sich sofort.", peek: `Live-Standort der Gejagten bis ${until} Uhr.`, hot: `Abstand zu den Gejagten bis ${until} Uhr.`,
     turbo: `Halber Meldetakt bis ${until} Uhr.`, jam: "Ein laufender Grenzgänger der Gejagten ist sofort vorbei (falls einer läuft).", cloak: `Unsichtbar fürs Radar bis ${until} Uhr.`,
     track: own ? "Die nächsten 3 Meldungen kommen mit Fortbewegung und Richtung." : "Bei euren nächsten 3 Meldungen müsst ihr Fortbewegung und Richtung angeben.",
