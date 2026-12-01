@@ -477,12 +477,12 @@ function render() {
   if (G.built !== key) { G.built = key; build(key); }
   update();
 }
-// Für Jäger und Gejagte erscheint die Karte erst, wenn der Vorsprung der Gejagten vorbei ist (Spielleitung sieht sie immer).
+// Karte: Gejagte sehen sie ab Spielstart, Jäger erst nach dem Vorsprung der Gejagten, die Spielleitung immer.
 function viewKey() {
   const p = me();
   if (isLead()) return `${G.game.status}|lead`;
   if (!p) return "join";
-  return `${G.game.status}|${p.role}` + (G.game.status === "running" ? (phase()?.hunting ? "|map" : "|nomap") : "");
+  return `${G.game.status}|${p.role}` + (G.game.status === "running" ? (p.role === "runner" || phase()?.hunting ? "|map" : "|nomap") : "");
 }
 function mapPlaceholder() {
   const ph = G.game.status === "running" ? phase() : null;
