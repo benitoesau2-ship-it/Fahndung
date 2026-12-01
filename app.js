@@ -558,6 +558,7 @@ function build(key) {
   const side = (...k) => h("div", { style: "display:flex;flex-direction:column;gap:20px;min-width:0" }, ...k);
 
   if (status === "lobby") {
+    G.tab = null;
     const isHost = g.host === myId && !g.codes;
     app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
       h("section", { class: "board" }, h("div", { class: "cap" }, "Aufstellung"),
@@ -597,15 +598,57 @@ function build(key) {
     return;
   }
 
-  // läuft
+  // läuft: Spielstand + Dringendes oben, darunter Reiter
+  const noMap = mapMode === "nomap" && g.codes;
+  const runner = role === "runner";
   app.replaceChildren(h("div", { class: "wrap" }, shareRow(),
     h("section", { class: "board", id: "board" }),
     h("div", { id: "claim" }),
+    runner ? runnerAlerts() : hunterPanel(),
     gpsBar(),
-    mapMode === "nomap" && g.codes ? mapPlaceholder() : h("div", { id: "map", class: "map" }),
-    h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster)),
-    rulesPanel(role, false)));
-  if (!(mapMode === "nomap" && g.codes)) initMap(false);
+    ...tabs(role, "running", [
+      { id: "map", label: "Karte", content: [noMap ? mapPlaceholder() : h("div", { id: "map", class: "map" })] },
+      { id: "joker", label: "Joker", content: [runner ? runnerJokerPanel() : hunterJokerPanel()] },
+      { id: "funk", label: "Funk", content: [feedPanel] },
+      runner ? { id: "melden", label: "Melden", content: [runnerPanel()] } : null,
+      { id: "info", label: "Info", content: [runner ? null : hunterSharePanel(), roster, rulesPanel(role, true)] },
+    ].filter(Boolean), "map")));
+  if (!noMap) initMap(false);
+}
+/* ---------- Reiter ----------
+   Spielstand (und alles, was sofort wichtig ist) bleibt oben; darunter Reiter, die immer nur einen Bereich zeigen.
+   Der gewählte Reiter wird pro Rolle gemerkt. */
+const tabKey = (role, status) => `fahndung.tab.${role}.${status}`;
+function tabs(role, status, defs, def) {
+  const saved = LS.get(tabKey(role, status), def), cur = defs.some(d => d.id === saved) ? saved : def;
+  G.tab = cur; G.tabRole = role; G.tabStatus = status;
+  const nav = h("nav", { class: "tabs", role: "tablist", "aria-label": "Bereiche" }, ...defs.map(d =>
+    h("button", { type: "button", role: "tab", class: "tab", id: "tab-" + d.id, "aria-selected": String(d.id === cur), "aria-controls": "pane-" + d.id, onclick: () => showTab(d.id) },
+      d.label, h("span", { class: "badge", id: "badge-" + d.id, hidden: true }))));
+  return [nav, ...defs.map(d => h("section", { class: "tabpane", id: "pane-" + d.id, role: "tabpanel", hidden: d.id !== cur }, ...d.content.filter(Boolean)))];
+}
+function showTab(id) {
+  LS.set(tabKey(G.tabRole, G.tabStatus), id); G.tab = id;
+  document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", String(b.id === "tab-" + id)));
+  document.querySelectorAll(".tabpane").forEach(p => p.hidden = p.id !== "pane-" + id);
+  if (id === "map" && G.map) setTimeout(() => { G.map.invalidateSize(); G.fitFor = null; mapSig = ""; update(); }, 60);
+  const nav = $(".tabs"); if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ block: "start" });
+  update();
+}
+// Zähler an den Reitern: neue Funk-Nachrichten (seit der Funk-Reiter zuletzt offen war) und ziehbare Joker
+const seenKey = role => `fahndung.seen.${G.code}.${role}`;
+function updateBadges(role) {
+  const fb = $("#badge-funk");
+  if (fb) {
+    if (G.tab === "funk") LS.set(seenKey(role), Date.now());
+    const seen = LS.get(seenKey(role), 0);
+    const n = G.events.filter(e => e.at > seen && e.by !== myId && (
+      (e.type === "msg" && (role === "lead" || e.team === role)) || (e.type === "announce" && (role === "lead" || e.to === "all" || e.to === role)) ||
+      (e.type === "jkgive" && (role === "lead" || e.team === role)) || e.type === "jkans" || e.type === "claim")).length;
+    fb.hidden = !n; fb.textContent = n > 9 ? "9+" : String(n);
+  }
+  const jb = $("#badge-joker");
+  if (jb && role !== "lead") { const n = (role === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => canDraw(k)).length; jb.hidden = !n; jb.textContent = String(n); }
 }
 function fieldSelect(id, value) {
   const sel = h("select", { id, name: "field" });
@@ -679,10 +722,13 @@ function buildLead(status, feedPanel) {
       h("div", { class: "btns", style: "align-items:center" }, h("span", { class: "pill" }, "Spiel ", h("strong", { class: "code" }, G.code)), h("a", { href: "#", class: "pill" }, "Verlassen"))),
     h("section", { class: "board", id: "board" }),
     h("div", { id: "claim" }),
-    h("div", { id: "map", class: "map" }),
-    h("div", { class: "grid" }, controls, h("div", { style: "display:flex;flex-direction:column;gap:20px;min-width:0" }, roster, feedPanel)),
-    h("div", { class: "panel lead" }, jokerEditor()),
-    rulesPanel("lead", false)));
+    ...tabs("lead", status, [
+      { id: "map", label: "Karte", content: [h("div", { id: "map", class: "map" })] },
+      { id: "joker", label: "Joker", content: [h("div", { class: "panel lead" }, jokerEditor())] },
+      { id: "spieler", label: "Spieler", content: [roster] },
+      { id: "funk", label: "Funk", content: [feedPanel] },
+      { id: "steuer", label: "Leitung", content: [controls, rulesPanel("lead", false)] },
+    ], status === "lobby" ? "steuer" : "map")));
   initMap(false);
 }
 function renderLeadRoster() {
@@ -702,7 +748,7 @@ function renderLeadRoster() {
 }
 function updateLead() {
   const g = G.game, now = Date.now();
-  renderLeadRoster(); updateJokerEditor();
+  renderLeadRoster(); updateJokerEditor(); updateBadges("lead");
   for (const r of ["hunter", "runner"]) { const c = $("#code-" + r); if (c && g.codes) c.textContent = g.codes[r]; }
   const lh = $("#lobby-hint");
   if (lh) { const r = G.players.filter(x => x.role === "runner").length, hu = G.players.length - r;
@@ -730,10 +776,9 @@ function updateLead() {
       kids.push(h("div", { class: "meta" }, `${x.nick}: `, !pos ? "kein Standort" : [`${x.live ? "LIVE" : "Standort"} ${ago(pos.t)}`,
         FIELD.loaded ? (inField(pos) ? " · im Spielfeld" : " · AUSSERHALB") : "", gl ? ` · ${fmtKm(kmToLine(pos, gl.pts))} bis zum Ziel` : ""]));
     }
-    for (const team of ["runner", "hunter"]) {
+    for (const team of ["runner", "hunter"]) { // nur laufende Joker – die ganze Übersicht steht im Reiter „Joker“
       const aj = activeJoker(team, now);
-      kids.push(h("div", { class: "meta" }, `Joker ${roleName(team)} – `, aj ? `läuft: ${aj.name} (${dur(aj.left)}) · ` : "",
-        (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => jkTotal(k)).map(k => `${JOKERS[k].name} ${jkUses(k).length}/${jkTotal(k)}` + (jkDeadline(k) ? (jkExpired(k, now) ? " (abgelaufen)" : ` (bis ${clock(jkDeadline(k))})`) : "")).join(" · ") || "keine"));
+      if (aj) kids.push(h("div", { class: "meta" }, `Joker ${roleName(team)}: ${aj.name} läuft noch ${dur(aj.left)}`));
     }
     kids.push(...jokerBoard("lead", now));
     if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - ph.grace)}`));
@@ -957,7 +1002,18 @@ function drawMap(role) {
 }
 
 /* ---------- Panels ---------- */
-function runnerPanel() {
+// Gejagte: Fragen/Spurenleser bleiben oben sichtbar, der Rest kommt in die Reiter „Joker“ und „Melden“.
+function runnerAlerts() {
+  return h("div", { class: "alerts" },
+    h("div", { id: "r-questions" }),
+    h("div", { id: "r-track", hidden: true, class: "panel runner" },
+      h("label", { class: "f" }, "Spurenleser: Eure Richtung (wird bei den nächsten Meldungen mitgeschickt)",
+        h("input", { id: "r-tdir", maxlength: "60", value: LS.get("fahndung.tdir", ""), placeholder: "z. B. Richtung Wahrenholz", oninput: e => LS.set("fahndung.tdir", e.target.value) }))));
+}
+function runnerJokerPanel() {
+  return h("div", { class: "panel runner" }, h("h3", null, "Eure Joker"), h("div", { id: "r-jokers", class: "jokers" }));
+}
+function runnerPanel() { // Reiter „Melden“
   const err = h("p", { class: "err", role: "alert" });
   const mode = MODES.includes(LS.get("fahndung.mode", "")) ? LS.get("fahndung.mode", "") : MODES[0];
   return h("div", { class: "panel runner" },
@@ -966,6 +1022,7 @@ function runnerPanel() {
     h("label", { class: "f" }, "Womit seid ihr gerade unterwegs?",
       h("select", { id: "r-mode", onchange: e => LS.set("fahndung.mode", e.target.value) }, MODES.map(m => h("option", { selected: m === mode }, m)))),
     h("p", { class: "note" }, "Wird bei jeder automatischen Meldung mitgeschickt. Halte es aktuell."),
+    h("details", { class: "manual" }, h("summary", null, "Von Hand melden (z. B. ohne GPS)"),
     h("form", { onsubmit: async e => {
       e.preventDefault(); err.textContent = "";
       const f = new FormData(e.target), ph = phase();
@@ -982,30 +1039,19 @@ function runnerPanel() {
       } catch (x) { console.error(x); err.textContent = "Meldung nicht gesendet. Prüf dein Netz und tipp nochmal."; }
       finally { if (btn) btn.disabled = false; }
     } },
-      h("h3", null, "Von Hand melden"),
       h("div", { class: "fields" },
         h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Wesendorf, Edeka-Parkplatz" })),
         h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Wahrenholz" }))),
       h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. Feldweg am Waldrand / rote Jacke" })),
       h("div", { class: "btns" },
-        h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"))),
-    h("div", { id: "r-track", hidden: true },
-      h("label", { class: "f" }, "Spurenleser: Richtung (wird bei den nächsten Meldungen mitgeschickt)",
-        h("input", { id: "r-tdir", maxlength: "60", value: LS.get("fahndung.tdir", ""), placeholder: "z. B. Richtung Wahrenholz", oninput: e => LS.set("fahndung.tdir", e.target.value) }))),
-    h("div", { id: "r-questions" }),
-    h("h3", null, "Joker"),
-    h("div", { id: "r-jokers", class: "jokers" }),
+        h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden")))),
     err);
 }
-function hunterPanel() {
+function hunterPanel() { // bleibt oben sichtbar: Hinweis + „Gefasst!“
   const err = h("p", { class: "err", role: "alert" });
   let armed = false;
-  return h("div", { class: "panel hunter" },
-    h("h3", null, "Ihr jagt"),
+  return h("div", { class: "panel hunter catchbar" },
     h("p", { id: "h-hint", class: "note" }),
-    h("label", { class: "check" }, h("input", { type: "checkbox", id: "h-share", checked: LS.get("fahndung.shareHunters", true),
-      onchange: e => { LS.set("fahndung.shareHunters", e.target.checked); GPS.lastShare = 0; if (!e.target.checked) db.doc(`games/${G.code}/players/${myId}`).update({ pos: null }).catch(() => {}); } }),
-      "Meine Position mit den anderen Jägern teilen"),
     h("div", { class: "btns" },
       h("button", { class: "hunt big", id: "h-catch", onclick: async e => {
         const btn = e.currentTarget; err.textContent = "";
@@ -1015,11 +1061,18 @@ function hunterPanel() {
         try { await db.doc("games/" + G.code).update({ claim: { by: myId, at: Date.now() } }); await addEvent({ type: "claim" }); }
         catch (x) { console.error(x); err.textContent = "Konnte nicht gemeldet werden. Nochmal versuchen."; }
         btn.textContent = "Gefasst!"; update();
-      } }, "Gefasst!")),
-    h("p", { class: "note" }, "Erst drücken, wenn ihr das gejagte Team berührt habt. Es muss den Zugriff bestätigen."),
-    h("h3", null, "Joker"),
-    h("div", { id: "h-jokers", class: "jokers" }),
+      } }, "Gefasst!"),
+      h("span", { class: "note" }, "Erst drücken, wenn ihr die Gejagten zu Fuß berührt habt.")),
     err);
+}
+function hunterJokerPanel() {
+  return h("div", { class: "panel hunter" }, h("h3", null, "Eure Joker"), h("div", { id: "h-jokers", class: "jokers" }));
+}
+function hunterSharePanel() {
+  return h("div", { class: "panel" },
+    h("label", { class: "check" }, h("input", { type: "checkbox", id: "h-share", checked: LS.get("fahndung.shareHunters", true),
+      onchange: e => { LS.set("fahndung.shareHunters", e.target.checked); GPS.lastShare = 0; if (!e.target.checked) db.doc(`games/${G.code}/players/${myId}`).update({ pos: null }).catch(() => {}); } }),
+      "Meine Position mit den anderen Jägern teilen"));
 }
 
 function chatForm(role) {
@@ -1382,6 +1435,7 @@ function update() {
   if (isLead() && G.game) return updateLead();
   const g = G.game, p = me(); if (!g || !p) return;
   if (G.built && G.built !== viewKey()) return render();
+  if (G.tab) updateBadges(p.role);
   const role = p.role;
   const roster = $("#roster");
   if (roster) roster.replaceChildren(...[...G.players].sort((a, b) => (a.role > b.role ? -1 : 1)).map(x =>
