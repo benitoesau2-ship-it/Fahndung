@@ -1,3 +1,12 @@
 [
-  { "id": "mueden-hohne", "name": "Müden – Hohne", "file": "felder/mueden-hohne.kml" }
+  {
+    "id": "mueden-hohne",
+    "name": "Müden – Hohne",
+    "file": "felder/mueden-hohne.kml"
+  },
+  {
+    "id": "wesendorf",
+    "name": "Wesendorf",
+    "file": "felder/wesendorf.kml"
+  }
 ]
