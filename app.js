@@ -1,6 +1,6 @@
 "use strict";
 /* =========================================================================
-   Fahndung – Verfolgungsjagd mit Bus & Bahn, GPS-Standortmeldungen
+   Fahndung – Verfolgungsjagd mit Auto, Fahrrad und zu Fuß, GPS-Standortmeldungen
    Daten: Firebase Firestore (Compat-SDK), Karte: Leaflet + OpenStreetMap
    ========================================================================= */
 
@@ -36,7 +36,7 @@ function km(a, b) { const R = 6371, r = x => x * Math.PI / 180; const dLat = r(b
 const fmtKm = d => d < 1 ? `${Math.round(d * 1000)} m` : `${d.toFixed(d < 10 ? 1 : 0).replace(".", ",")} km`;
 const fmtCoord = p => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
 const buzz = p => { try { navigator.vibrate?.(p); } catch {} };
-const MODES = ["Zug (Fernverkehr)", "Regionalzug", "S-Bahn", "U-Bahn", "Tram", "Bus", "Zu Fuß", "Fähre", "Steht / wartet"];
+const MODES = ["Auto", "Fahrrad", "Zu Fuß", "Steht / wartet"];
 
 /* ---------- Datenbank: Firebase oder lokaler Demo-Speicher ---------- */
 function memDB() {
@@ -338,10 +338,10 @@ function renderHome() {
       h("div", { class: "where" }, "Ein Team flieht. Alle anderen jagen."),
       h("div", { class: "row" },
         h("div", null, h("div", { class: "cap" }, "Nächste Standortmeldung in"), flaps("20:00", "big")),
-        h("div", { class: "meta" }, "Nur mit Bus & Bahn · GPS meldet im Takt · Fassen = antippen"))),
+        h("div", { class: "meta" }, "Auto, Fahrrad oder zu Fuß · GPS meldet im Takt · Fassen = antippen"))),
     gpsBar(),
     h("ul", { class: "rules" },
-      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und bewegt sich nur mit öffentlichen Verkehrsmitteln oder zu Fuß."),
+      h("li", null, h("b", null, "Flucht"), "Das gejagte Team startet mit Vorsprung und ist mit dem Auto, dem Fahrrad oder zu Fuß unterwegs."),
       h("li", null, h("b", null, "GPS-Meldung"), "Das Handy des gejagten Teams schickt seinen Standort automatisch an alle Jäger: anfangs alle 20 Min., gegen Spielende und nahe am Ziel immer öfter, bis alle 3 Min. Die App muss dafür offen sein."),
       h("li", null, h("b", null, "Spielfeld"), "Verlässt das gejagte Team das Spielfeld, sehen alle Jäger seinen Standort live – so lange, bis es wieder drin ist."),
       h("li", null, h("b", null, "Joker"), "Beide Teams haben geheime Joker. Welche, seht ihr erst im Spiel – und nur eure eigenen."),
@@ -724,7 +724,7 @@ function rulesPanel(role, open) {
   return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
     h("summary", null, h("h3", null, "Regeln & Joker")),
     ...sec("Ablauf",
-      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds „${fieldName(gameFieldId())}“ (rote Linie auf der Karte), nur mit Bus, Bahn oder zu Fuß.` + (FIELD.points[0] ? ` Start: ${FIELD.points[0].name}${FIELD.points[0].desc ? " – " + FIELD.points[0].desc : ""}.` : "")),
+      li("Flucht", `Das gejagte Team flüchtet ${g.durationMin / 60} Std. lang innerhalb des Spielfelds „${fieldName(gameFieldId())}“ (rote Linie auf der Karte) – mit dem Auto, dem Fahrrad oder zu Fuß.` + (FIELD.points[0] ? ` Start: ${FIELD.points[0].name}${FIELD.points[0].desc ? " – " + FIELD.points[0].desc : ""}.` : "")),
       goalLine() ? li("Ziel", goalWins() ? `Erreichen die Gejagten die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}), gewinnen sie sofort. Die App erkennt das automatisch, sobald das GPS der Gejagten auf etwa 30–60 m dran ist.` : `Die Ziel-Linie (orange: ${goalLine().name.replace(/^ziel:?\s*/i, "")}) bestimmt den Meldetakt: Je näher die Gejagten kommen, desto öfter melden sie sich.`) : null,
       li("Vorsprung", `Die Gejagten starten mit ${g.headstartMin} Min. Vorsprung. Die Jäger fahren erst los, wenn der Vorsprung abgelaufen ist.`),
       li("GPS-Meldungen", `Das Handy der Gejagten schickt seinen Standort automatisch an alle Jäger. Anfangs alle ${g.intervalMin} Min., dann immer öfter bis alle ${minIv} Min.: gegen Spielende und je näher die Gejagten der Ziel-Linie (orange) kommen – ab 8 km Abstand, ganz schnell ab 0,5 km. Der aktuelle Takt steht oben im Spielstand.`),
@@ -912,7 +912,7 @@ function drawMap(role) {
 /* ---------- Panels ---------- */
 function runnerPanel() {
   const err = h("p", { class: "err", role: "alert" });
-  const mode = LS.get("fahndung.mode", MODES[0]);
+  const mode = MODES.includes(LS.get("fahndung.mode", "")) ? LS.get("fahndung.mode", "") : MODES[0];
   return h("div", { class: "panel runner" },
     h("h3", null, "Ihr seid gejagt"),
     h("p", { id: "r-hint", class: "note" }),
@@ -937,9 +937,9 @@ function runnerPanel() {
     } },
       h("h3", null, "Von Hand melden"),
       h("div", { class: "fields" },
-        h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Fulda Hbf" })),
-        h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Kassel" }))),
-      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. ICE 578" })),
+        h("label", { class: "f" }, "Ort (leer = GPS)", h("input", { id: "r-place", name: "place", maxlength: "80", placeholder: "z. B. Wesendorf, Edeka-Parkplatz" })),
+        h("label", { class: "f" }, "Richtung", h("input", { id: "r-dir", name: "dir", maxlength: "60", placeholder: "z. B. Richtung Wahrenholz" }))),
+      h("label", { class: "f" }, "Hinweis für die Jäger (optional)", h("input", { id: "r-note", name: "note", maxlength: "120", placeholder: "z. B. roter Golf / zwei Fahrräder" })),
       h("div", { class: "btns" },
         h("button", { type: "submit", class: "run big", id: "r-send" }, "Jetzt melden"),
         h("button", { type: "button", class: "ghost", id: "r-joker", onclick: useJoker }, "Joker ziehen"),
@@ -992,7 +992,7 @@ function chatForm(role) {
     inp.value = ""; try { await addEvent({ type: "msg", team: role, text }); } catch { inp.value = text; }
   } },
     h("label", { class: "f" }, role === "runner" ? "Teamfunk (nur euer Team)" : "Jägerfunk (nur Jäger)",
-      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Umstieg in Erfurt?" : "z. B. Ich nehme den RE nach Gießen" }),
+      h("div", { style: "display:flex;gap:8px" }, h("input", { id: "msg-" + role, name: "msg", maxlength: "200", placeholder: role === "runner" ? "z. B. Wir parken hinterm Wald?" : "z. B. Ich fahre die K7 hoch" }),
         h("button", { type: "submit", class: "ghost" }, "Senden"))));
 }
 
