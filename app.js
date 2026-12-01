@@ -473,9 +473,21 @@ function render() {
   ensureField();
   const js = JSON.stringify(jokerSet()); if (G.jsSig !== undefined && js !== G.jsSig) G.built = null; G.jsSig = js;
   const p = me();
-  const key = isLead() ? `${G.game.status}|lead` : !p ? "join" : `${G.game.status}|${p.role}`;
+  const key = viewKey();
   if (G.built !== key) { G.built = key; build(key); }
   update();
+}
+// Für Jäger und Gejagte erscheint die Karte erst, wenn der Vorsprung der Gejagten vorbei ist (Spielleitung sieht sie immer).
+function viewKey() {
+  const p = me();
+  if (isLead()) return `${G.game.status}|lead`;
+  if (!p) return "join";
+  return `${G.game.status}|${p.role}` + (G.game.status === "running" ? (phase()?.hunting ? "|map" : "|nomap") : "");
+}
+function mapPlaceholder() {
+  const ph = G.game.status === "running" ? phase() : null;
+  return h("div", { class: "map map-wait" }, h("p", null, "🗺️ Die Karte erscheint, sobald der Vorsprung der Gejagten vorbei ist" +
+    (ph ? ` – um ${clock(ph.first)} Uhr.` : ".")));
 }
 
 function shareRow() {
@@ -538,7 +550,7 @@ function build(key) {
       err));
     return;
   }
-  const [status, role] = key.split("|");
+  const [status, role, mapMode] = key.split("|");
   const roster = h("div", { class: "panel" }, h("h3", null, "Mitspieler"), h("ul", { class: "roster", id: "roster" }));
   const feedPanel = h("div", { class: "panel" }, h("h3", null, "Protokoll"), h("ul", { class: "feed", id: "feed", "aria-live": "polite" }), role === "lead" ? announceForm() : chatForm(role));
   if (role === "lead" && (status === "lobby" || status === "running")) { buildLead(status, feedPanel); return; }
@@ -551,7 +563,7 @@ function build(key) {
         h("div", { class: "where" }, "Warten auf Abfahrt"),
         h("div", { class: "meta" }, `Spielfeld ${fieldName(gameFieldId())} · Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.`)),
       gpsBar(),
-      h("div", { id: "map", class: "map" }),
+      g.codes ? mapPlaceholder() : h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
         h("div", { class: "panel" },
           h("h3", null, "Startklar?"),
@@ -561,7 +573,7 @@ function build(key) {
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
         side(roster, feedPanel)),
       rulesPanel(role, true)));
-    initMap(false);
+    if (!g.codes) initMap(false);
     return;
   }
 
@@ -589,10 +601,10 @@ function build(key) {
     h("section", { class: "board", id: "board" }),
     h("div", { id: "claim" }),
     gpsBar(),
-    h("div", { id: "map", class: "map" }),
+    mapMode === "nomap" && g.codes ? mapPlaceholder() : h("div", { id: "map", class: "map" }),
     h("div", { class: "grid" }, role === "runner" ? runnerPanel() : hunterPanel(), side(feedPanel, roster)),
     rulesPanel(role, false)));
-  initMap(false);
+  if (!(mapMode === "nomap" && g.codes)) initMap(false);
 }
 function fieldSelect(id, value) {
   const sel = h("select", { id, name: "field" });
@@ -1361,6 +1373,7 @@ function update() {
   renderGps();
   if (isLead() && G.game) return updateLead();
   const g = G.game, p = me(); if (!g || !p) return;
+  if (G.built && G.built !== viewKey()) return render();
   const role = p.role;
   const roster = $("#roster");
   if (roster) roster.replaceChildren(...[...G.players].sort((a, b) => (a.role > b.role ? -1 : 1)).map(x =>
