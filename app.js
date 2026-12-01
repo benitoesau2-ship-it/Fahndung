@@ -428,7 +428,7 @@ function intervalAt(k, slotStart, first, end) {
 function ivFor(k, start, first, end) {
   const iv = intervalAt(k, start, first, end), min = Math.min(MIN_IV, G.game.intervalMin);
   let minutes = iv.minutes, joker = null;
-  if (jkUses("turbo").some(u => u.at <= start && start < u.at + JOKERS.turbo.ms)) { minutes = Math.max(min, Math.round(minutes / 2)); joker = "turbo"; }
+  if (jkUses("turbo").some(u => u.at <= start && start < u.at + uMs(u))) { minutes = Math.max(min, Math.round(minutes / 2)); joker = "turbo"; }
   if (jkUses("breath").some(u => (u.at >= start || k === 0) && u.at < start + minutes * 60000)) { minutes *= 2; joker = "breath"; }
   return { ...iv, minutes, ms: minutes * 60000, joker };
 }
@@ -724,7 +724,7 @@ function rulesPanel(role, open) {
   const li = (title, ...txt) => h("li", null, h("b", null, title), ...txt);
   const sec = (title, ...items) => [h("h4", { class: "rules-h" }, title), h("ul", { class: "rules" }, ...items)];
   const jkList = team => (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => jkTotal(k) > 0)
-    .map(k => li(`${JOKERS[k].name} · ${jkTotal(k)}×` + (JOKERS[k].ms ? ` · ${JOKERS[k].ms / MINUTE} Min.` : ""), JOKERS[k].desc + (JOKERS[k].visible && role !== "lead" ? " Das andere Team sieht diesen Joker, weil es sich daran halten muss." : "")));
+    .map(k => li(`${JOKERS[k].name} · ${jkTotal(k)}×` + (JOKERS[k].min ? ` · ${jkMin(k)} Min.` : ""), jt(k, "desc") + (JOKERS[k].visible && role !== "lead" ? " Das andere Team sieht diesen Joker, weil es sich daran halten muss." : "")));
   const jkSec = team => { const l = jkList(team); return sec(role === "lead" ? `Joker der ${roleName(team)}` : "Eure Joker", ...(l.length ? l : [li("Keine", "Ihr habt gerade keine Joker. Die Spielleitung kann euch welche geben.")])); };
   const runnerJ = jkSec("runner"), hunterJ = jkSec("hunter");
   return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
@@ -1093,36 +1093,36 @@ const MINUTE = 60000;
 const JOKERS = {
   funk:   { team: "runner", name: "Funkstille", short: "Eine Meldung fällt aus",
             desc: "Die nächste fällige GPS-Meldung fällt aus. Zieht ihr ihn, während eine Meldung fällig ist, fällt genau diese aus." },
-  border: { team: "runner", name: "Grenzgänger", ms: 10 * MINUTE, blocks: true, short: "10 Min. außerhalb ohne Live-Ping",
-            desc: "10 Minuten lang dürft ihr außerhalb des Spielfelds sein, ohne dass die Jäger euch live sehen. Wart ihr schon live sichtbar, endet der Live-Ping sofort – die Jäger sehen „Zurück im Feld“. Die normalen Takt-Meldungen laufen weiter." },
-  radar:  { team: "runner", name: "Radar", ms: 10 * MINUTE, blocks: true, short: "Jäger einmal orten",
-            desc: "Ihr seht einmalig die Standorte aller Jäger, 10 Minuten lang auf eurer Karte, mit Abstand und Richtung. Die Jäger-Apps schicken in den ersten 2 Minuten ihren aktuellen Standort nach." },
+  border: { team: "runner", name: "Grenzgänger", min: 10, blocks: true, short: "{m} Min. außerhalb ohne Live-Ping",
+            desc: "{m} Minuten lang dürft ihr außerhalb des Spielfelds sein, ohne dass die Jäger euch live sehen. Wart ihr schon live sichtbar, endet der Live-Ping sofort – die Jäger sehen „Zurück im Feld“. Die normalen Takt-Meldungen laufen weiter." },
+  radar:  { team: "runner", name: "Radar", min: 10, blocks: true, short: "Jäger einmal orten",
+            desc: "Ihr seht einmalig die Standorte aller Jäger, {m} Minuten lang auf eurer Karte, mit Abstand und Richtung. Die Jäger-Apps schicken in den ersten 2 Minuten ihren aktuellen Standort nach." },
   fog:    { team: "runner", name: "Nebel", short: "Nächste Meldung nur ungefähr",
             desc: "Eure nächste Meldung zeigt nur den Ort (Dorf) und einen Kreis von 1,5 km statt eures genauen Standorts." },
   breath: { team: "runner", name: "Langer Atem", short: "Aktueller Takt doppelt so lang",
             desc: "Der laufende Meldetakt dauert doppelt so lange – die nächste Meldung kommt entsprechend später." },
   camo:   { team: "runner", name: "Tarnung", short: "Nächste Meldung ohne Fortbewegung/Richtung",
             desc: "Bei eurer nächsten Meldung sehen die Jäger weder Fortbewegung noch Richtung noch Hinweis." },
-  stop:   { team: "runner", name: "Stopp!", ms: 5 * MINUTE, blocks: true, visible: true, short: "Jäger 5 Min. stehen bleiben",
-            desc: "Alle Jäger müssen 5 Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen. Wer gerade fährt, hält an der nächsten sicheren Stelle." },
-  car:    { team: "runner", name: "Auto einfrieren", ms: 10 * MINUTE, blocks: true, visible: true, short: "Jäger 10 Min. ohne Auto",
-            desc: "10 Minuten lang dürfen die Jäger nicht Auto fahren – nur Fahrrad oder zu Fuß. Wer gerade fährt, hält an der nächsten sicheren Stelle und lässt das Auto stehen." },
+  stop:   { team: "runner", name: "Stopp!", min: 5, blocks: true, visible: true, short: "Jäger {m} Min. stehen bleiben",
+            desc: "Alle Jäger müssen {m} Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen. Wer gerade fährt, hält an der nächsten sicheren Stelle." },
+  car:    { team: "runner", name: "Auto einfrieren", min: 10, blocks: true, visible: true, short: "Jäger {m} Min. ohne Auto",
+            desc: "{m} Minuten lang dürfen die Jäger nicht Auto fahren – nur Fahrrad oder zu Fuß. Wer gerade fährt, hält an der nächsten sicheren Stelle und lässt das Auto stehen." },
   ping:   { team: "hunter", name: "Sofortortung", short: "Sofort eine Extra-Meldung",
             desc: "Das Handy der Gejagten schickt sofort eine Extra-Meldung. Ist ihre App gerade zu, wird sie bis 15 Minuten danach nachgeholt." },
-  peek:   { team: "hunter", name: "Live-Blick", ms: 3 * MINUTE, blocks: true, short: "3 Min. live sehen",
-            desc: "3 Minuten lang seht ihr die Gejagten live auf der Karte (etwa alle 10 Sekunden)." },
-  hot:    { team: "hunter", name: "Heiß-Kalt", ms: 5 * MINUTE, blocks: true, short: "5 Min. nur der Abstand",
-            desc: "5 Minuten lang seht ihr nur, wie weit die Gejagten von euch weg sind – ohne Richtung und Karte – und ob es wärmer 🔥 oder kälter ❄ wird." },
-  turbo:  { team: "hunter", name: "Taktbeschleuniger", ms: 30 * MINUTE, blocks: true, short: "30 Min. halber Meldetakt",
-            desc: "30 Minuten lang melden sich die Gejagten doppelt so oft (höchstens alle 3 Minuten)." },
+  peek:   { team: "hunter", name: "Live-Blick", min: 3, blocks: true, short: "{m} Min. live sehen",
+            desc: "{m} Minuten lang seht ihr die Gejagten live auf der Karte (etwa alle 10 Sekunden)." },
+  hot:    { team: "hunter", name: "Heiß-Kalt", min: 5, blocks: true, short: "{m} Min. nur der Abstand",
+            desc: "{m} Minuten lang seht ihr nur, wie weit die Gejagten von euch weg sind – ohne Richtung und Karte – und ob es wärmer 🔥 oder kälter ❄ wird." },
+  turbo:  { team: "hunter", name: "Taktbeschleuniger", min: 30, blocks: true, short: "{m} Min. halber Meldetakt",
+            desc: "{m} Minuten lang melden sich die Gejagten doppelt so oft (höchstens alle 3 Minuten)." },
   track:  { team: "hunter", name: "Spurenleser", visible: true, short: "3 Meldungen mit Fortbewegung + Richtung",
             desc: "Bei ihren nächsten 3 Meldungen müssen die Gejagten Fortbewegung und Richtung angeben." },
   jam:    { team: "hunter", name: "Störsender", short: "Beendet einen laufenden Grenzgänger",
             desc: "Läuft bei den Gejagten gerade ein Grenzgänger, ist er sofort vorbei. Läuft keiner, verpufft der Joker." },
-  cloak:  { team: "hunter", name: "Tarnkappe", ms: 15 * MINUTE, blocks: true, short: "15 Min. unsichtbar fürs Radar",
-            desc: "Ziehen die Gejagten in den nächsten 15 Minuten ein Radar, sehen sie bei euch nur „kein Standort“." },
-  freeze: { team: "hunter", name: "Eiszeit", ms: 5 * MINUTE, blocks: true, visible: true, short: "Gejagte 5 Min. stehen bleiben",
-            desc: "Die Gejagten müssen 5 Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen." },
+  cloak:  { team: "hunter", name: "Tarnkappe", min: 15, blocks: true, short: "{m} Min. unsichtbar fürs Radar",
+            desc: "Ziehen die Gejagten in den nächsten {m} Minuten ein Radar, sehen sie bei euch nur „kein Standort“." },
+  freeze: { team: "hunter", name: "Eiszeit", min: 5, blocks: true, visible: true, short: "Gejagte {m} Min. stehen bleiben",
+            desc: "Die Gejagten müssen {m} Minuten dort bleiben, wo sie gerade sind – nicht fahren, nicht laufen." },
   ask:    { team: "hunter", name: "Verhör", visible: true, input: "Eure Ja/Nein-Frage an die Gejagten:", short: "Eine Ja/Nein-Frage",
             desc: "Ihr stellt eine Ja/Nein-Frage, die die Gejagten ehrlich in der App beantworten müssen." },
   route:  { team: "hunter", name: "Routen-Frage", visible: true, short: "Welche Straße als Nächstes?",
@@ -1134,11 +1134,17 @@ const LEGACY = { joker: "funk", border: "border", radar: "radar" };
 const jkKind = e => e.type === "jk" ? e.kind : e.type === "hjoker" ? e.kind : LEGACY[e.type] || null;
 const jkUses = kind => G.events.filter(e => jkKind(e) === kind);
 const jkLast = kind => { const u = jkUses(kind); return u[u.length - 1] || null; };
-const jkLeft = (kind, now = Date.now()) => Math.max(0, ...jkUses(kind).map(u => u.at + (JOKERS[kind].ms || 0) - now));
+// Dauer: Spielleitung kann sie ändern (jokerset.dur, in Minuten). Ein gezogener Joker merkt sich seine Dauer (u.ms),
+// damit eine spätere Änderung laufende Joker nicht verändert.
+const jkMin = k => { const d = jokerSet().dur?.[k]; return JOKERS[k]?.min ? (d > 0 ? d : JOKERS[k].min) : 0; };
+const jkMs = k => jkMin(k) * MINUTE;
+const uMs = u => u.ms ?? jkMs(jkKind(u));
+const jt = (k, f) => JOKERS[k][f].replaceAll("{m}", jkMin(k));
+const jkLeft = (kind, now = Date.now()) => Math.max(0, ...jkUses(kind).map(u => u.at + uMs(u) - now));
 function jokerSet() {
   const e = G.events.find(x => x.id === "jokerset");
-  if (e) return { runner: e.runner || {}, hunter: e.hunter || {} };
-  return { runner: { funk: G.game?.jokers ?? 1, border: 1, radar: 1 }, hunter: { ping: 1, peek: 1, hot: 1 } };
+  if (e) return { runner: e.runner || {}, hunter: e.hunter || {}, dur: e.dur || {} };
+  return { runner: { funk: G.game?.jokers ?? 1, border: 1, radar: 1 }, hunter: { ping: 1, peek: 1, hot: 1 }, dur: {} };
 }
 const jkTotal = kind => jokerSet()[JOKERS[kind].team][kind] || 0;
 const jkRemaining = kind => Math.max(0, jkTotal(kind) - jkUses(kind).length);
@@ -1149,9 +1155,9 @@ const pendingNext = kind => { const u = jkLast(kind); return !!u && !revealsAfte
 const pingAnswered = u => G.events.some(e => e.type === "reveal" && e.ping && (e.pingRef === u.id || (!e.pingRef && e.id === "pingrev")));
 const pingOpen = (now = Date.now()) => jkUses("ping").find(u => now < u.at + PING_ANSWER && !pingAnswered(u)) || null;
 // Grenzgänger, ggf. vom Störsender beendet
-function borderEnd(u) { const jam = jkUses("jam").find(j => j.at >= u.at && j.at < u.at + JOKERS.border.ms); return jam ? jam.at : u.at + JOKERS.border.ms; }
+function borderEnd(u) { const jam = jkUses("jam").find(j => j.at >= u.at && j.at < u.at + uMs(u)); return jam ? jam.at : u.at + uMs(u); }
 const borderLeft = (now = Date.now()) => Math.max(0, ...jkUses("border").map(u => borderEnd(u) - now));
-const borderJammed = (now = Date.now()) => jkUses("border").find(u => borderEnd(u) < u.at + JOKERS.border.ms && now - borderEnd(u) < 5 * MINUTE) || null;
+const borderJammed = (now = Date.now()) => jkUses("border").find(u => borderEnd(u) < u.at + uMs(u) && now - borderEnd(u) < 5 * MINUTE) || null;
 // Spurenleser: gilt für die nächsten 3 Meldungen
 const trackLeft = () => { const u = jkLast("track"); return u ? Math.max(0, 3 - revealsAfter(u.at).length) : 0; };
 // Fragen (Verhör / Routen-Frage) und Antworten
@@ -1179,6 +1185,7 @@ async function drawJoker(kind, btn) {
   jkArmed[kind] = false; G.jkSig = ""; if (btn) btn.disabled = true;
   const extra = {};
   if (d.input) { const t = window.prompt(d.input); if (!t || !t.trim()) { update(); return; } extra.text = t.trim().slice(0, 120); }
+  if (d.min) extra.ms = jkMs(kind);
   if (kind === "radar") extra.hunters = G.players.filter(p => p.role === "hunter").map(p => ({ id: p.id, nick: p.nick, ...(p.pos ? { lat: p.pos.lat, lng: p.pos.lng, acc: p.pos.acc, t: p.pos.t } : {}) }));
   try {
     if (kind === "funk") { const ph = phase(); const slot = ph.due ? ph.slot : ph.slot + 1; await setEvent("r" + slot, { type: "jk", kind, team: d.team, slot }); }
@@ -1199,7 +1206,7 @@ function renderJokerButtons(team) {
     return h("div", { class: "jk" },
       h("button", { type: "button", class: "ghost", id: "jk-" + k, disabled: !canDraw(k, now), onclick: e => drawJoker(k, e.currentTarget) },
         jkArmed[k] ? "Sicher? Nochmal tippen" : running ? `${d.name} läuft · ${dur(aj.left)}` : `${d.name} (${left} übrig)`),
-      h("span", { class: "note" }, d.short));
+      h("span", { class: "note" }, jt(k, "short")));
   }) : [h("p", { class: "note" }, "Ihr habt gerade keine Joker. Die Spielleitung kann euch welche geben.")]),
     aj ? h("p", { class: "note" }, `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.`) : null,
     team === "hunter" && !ph?.hunting ? h("p", { class: "note" }, "Eure Joker gehen erst nach dem Vorsprung.") : null].filter(Boolean));
@@ -1219,7 +1226,7 @@ async function withJokers(ev) {
 // Radar
 const radarUse = () => jkLast("radar");
 const radarLeft = (now = Date.now()) => jkLeft("radar", now);
-const cloakAt = t => jkUses("cloak").some(u => u.at <= t && t < u.at + JOKERS.cloak.ms);
+const cloakAt = t => jkUses("cloak").some(u => u.at <= t && t < u.at + uMs(u));
 function radarHunters() {
   const r = radarUse(); if (!r) return [];
   const hidden = cloakAt(r.at);
@@ -1273,27 +1280,38 @@ function renderQuestions() { // im Panel der Gejagten, nur neu zeichnen, wenn si
 async function setJokerCount(kind, delta) {
   const d = JOKERS[kind], set = jokerSet(), cur = set[d.team][kind] || 0;
   const next = Math.max(jkUses(kind).length, Math.min(20, cur + delta)); if (next === cur) return;
-  const ns = { runner: { ...set.runner }, hunter: { ...set.hunter } }; ns[d.team][kind] = next;
+  const ns = { runner: { ...set.runner }, hunter: { ...set.hunter }, dur: { ...set.dur } }; ns[d.team][kind] = next;
   try {
     await setEvent("jokerset", { type: "jokerset", ...ns });
     if (G.game.status === "running") await addEvent({ type: "jkgive", team: d.team, kind, delta: next - cur });
+  } catch (x) { console.error(x); }
+}
+async function setJokerDur(kind, minutes) {
+  const d = JOKERS[kind], set = jokerSet(), m = Math.max(1, Math.min(180, Math.round(+minutes || d.min)));
+  if (m === jkMin(kind)) return;
+  try {
+    await setEvent("jokerset", { type: "jokerset", runner: set.runner, hunter: set.hunter, dur: { ...set.dur, [kind]: m } });
+    if (G.game.status === "running") await addEvent({ type: "jkgive", team: d.team, kind, delta: 0, min: m });
   } catch (x) { console.error(x); }
 }
 function jokerEditor() {
   const col = (team, kinds) => h("div", { class: "jk-col " + team },
     h("p", { class: "label" }, team === "runner" ? "Joker der Gejagten" : "Joker der Jäger"),
     ...kinds.map(k => h("div", { class: "jk-row" },
-      h("div", { class: "jk-name" }, h("b", null, JOKERS[k].name), h("span", { class: "note" }, JOKERS[k].short)),
+      h("div", { class: "jk-name" }, h("b", null, JOKERS[k].name), h("span", { class: "note" }, jt(k, "short")),
+        JOKERS[k].min ? h("label", { class: "jk-dur" }, "Dauer ",
+          h("input", { type: "number", min: "1", max: "180", step: "1", inputmode: "numeric", id: "jkd-" + k, value: jkMin(k), "aria-label": JOKERS[k].name + " Dauer in Minuten",
+            onchange: e => setJokerDur(k, e.target.value) }), " Min.") : null),
       h("button", { type: "button", class: "ghost small", "aria-label": JOKERS[k].name + " weniger", onclick: () => setJokerCount(k, -1) }, "−"),
       h("span", { class: "jk-count", id: "jkc-" + k }, "0"),
       h("button", { type: "button", class: "ghost small", "aria-label": JOKERS[k].name + " mehr", onclick: () => setJokerCount(k, +1) }, "+"))));
   return h("div", null, h("h3", null, "Joker"),
-    h("p", { class: "note" }, "Lege fest, wie oft jedes Team welchen Joker ziehen darf. Auch während des Spiels kannst du Joker dazugeben – das Team bekommt eine Nachricht, das andere Team merkt nichts."),
+    h("p", { class: "note" }, "Lege fest, wie oft jedes Team welchen Joker ziehen darf und wie lange er dauert. Auch während des Spiels kannst du Joker dazugeben oder die Dauer ändern – das Team bekommt eine Nachricht, das andere Team merkt nichts. Eine neue Dauer gilt für Joker, die danach gezogen werden."),
     h("div", { class: "jk-cols" }, col("runner", JK_RUNNER), col("hunter", JK_HUNTER)));
 }
 function updateJokerEditor() {
   for (const k of Object.keys(JOKERS)) { const c = $("#jkc-" + k); if (!c) continue;
-    const used = jkUses(k).length, tot = jkTotal(k), left = k === "border" ? borderLeft() : JOKERS[k].ms ? jkLeft(k) : 0;
+    const used = jkUses(k).length, tot = jkTotal(k), left = k === "border" ? borderLeft() : JOKERS[k].min ? jkLeft(k) : 0;
     c.textContent = G.game.status === "running" ? `${used}/${tot}` + (left ? ` · läuft ${dur(left)}` : "") : String(tot);
     c.title = G.game.status === "running" ? `${used} von ${tot} gezogen` : ""; }
 }
@@ -1426,15 +1444,15 @@ function update() {
   drawMap(role);
 }
 function jokerBoard(role, now) {
-  const out = [], until = u => clock(u.at + JOKERS[jkKind(u)].ms);
+  const out = [], until = u => clock(u.at + uMs(u));
   const box = (cls, cap, txt) => h("div", { class: "live-box" }, h("div", { class: cls }, cap), txt ? h("div", { class: "meta" }, txt) : null);
-  const run = k => jkUses(k).filter(u => now < u.at + JOKERS[k].ms);
-  for (const u of run("stop")) out.push(role === "hunter" ? box("alert", `STOPP! Ihr müsst noch ${dur(u.at + JOKERS.stop.ms - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
-    : box("meta", `Stopp!: Die Jäger stehen noch ${dur(u.at + JOKERS.stop.ms - now)}.`));
-  for (const u of run("car")) out.push(role === "hunter" ? box("alert", `AUTO EINGEFROREN! Noch ${dur(u.at + JOKERS.car.ms - now)}`, "Kein Auto fahren – nur Fahrrad oder zu Fuß.")
-    : box("meta", `Auto einfrieren: Die Jäger dürfen noch ${dur(u.at + JOKERS.car.ms - now)} nicht Auto fahren.`));
-  for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + JOKERS.freeze.ms - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
-    : box("meta", `Eiszeit: Die Gejagten stehen noch ${dur(u.at + JOKERS.freeze.ms - now)}.`));
+  const run = k => jkUses(k).filter(u => now < u.at + uMs(u));
+  for (const u of run("stop")) out.push(role === "hunter" ? box("alert", `STOPP! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
+    : box("meta", `Stopp!: Die Jäger stehen noch ${dur(u.at + uMs(u) - now)}.`));
+  for (const u of run("car")) out.push(role === "hunter" ? box("alert", `AUTO EINGEFROREN! Noch ${dur(u.at + uMs(u) - now)}`, "Kein Auto fahren – nur Fahrrad oder zu Fuß.")
+    : box("meta", `Auto einfrieren: Die Jäger dürfen noch ${dur(u.at + uMs(u) - now)} nicht Auto fahren.`));
+  for (const u of run("freeze")) out.push(role === "runner" ? box("alert", `EISZEIT! Ihr müsst noch ${dur(u.at + uMs(u) - now)} stehen bleiben`, "Nicht fahren, nicht laufen – bleibt, wo ihr seid.")
+    : box("meta", `Eiszeit: Die Gejagten stehen noch ${dur(u.at + uMs(u) - now)}.`));
   if (role !== "hunter" && trackLeft() > 0) out.push(box(role === "runner" ? "alert" : "meta", `Spurenleser: noch ${trackLeft()} Meldung(en) mit Fortbewegung und Richtung`,
     role === "runner" ? "Tragt unten eure Richtung ein und haltet „Womit seid ihr unterwegs?“ aktuell." : ""));
   if (role !== "runner" && trackLeft() > 0) out.push(box("meta", `Spurenleser: Die nächsten ${trackLeft()} Meldung(en) kommen mit Fortbewegung und Richtung.`));
@@ -1463,11 +1481,11 @@ async function rejectCatch(e) { const btn = e.currentTarget; btn.disabled = true
 // (außer bei Jokern, an die es sich halten muss).
 function jokerLine(e, kind, role, who) {
   const d = JOKERS[kind]; if (!d) return ["sys", "Joker", "Joker gezogen."];
-  const own = role === d.team || role === "lead", until = d.ms ? clock(e.at + d.ms) : "";
+  const own = role === d.team || role === "lead", until = d.min ? clock(e.at + uMs(e)) : "";
   if (!own && !d.visible) return ["sys", "Joker", "Joker gezogen."];
   const txt = {
-    funk: "Eine Meldung fällt aus.", border: `10 Min. kein Live-Standort außerhalb des Spielfelds (bis ${until} Uhr).`,
-    radar: `Standorte der Jäger 10 Min. auf der Karte der Gejagten (bis ${until} Uhr).`, fog: "Die nächste Meldung zeigt nur ungefähr, wo die Gejagten sind.",
+    funk: "Eine Meldung fällt aus.", border: `${Math.round(uMs(e) / MINUTE)} Min. kein Live-Standort außerhalb des Spielfelds (bis ${until} Uhr).`,
+    radar: `Standorte der Jäger ${Math.round(uMs(e) / MINUTE)} Min. auf der Karte der Gejagten (bis ${until} Uhr).`, fog: "Die nächste Meldung zeigt nur ungefähr, wo die Gejagten sind.",
     breath: "Der laufende Meldetakt dauert doppelt so lange.", camo: "Die nächste Meldung kommt ohne Fortbewegung und Richtung.",
     stop: own ? `Die Jäger müssen bis ${until} Uhr stehen bleiben.` : `STOPP! Ihr müsst bis ${until} Uhr stehen bleiben – nicht fahren, nicht laufen.`,
     car: own ? `Die Jäger dürfen bis ${until} Uhr nicht Auto fahren.` : `AUTO EINGEFROREN! Ihr dürft bis ${until} Uhr nicht Auto fahren – nur Fahrrad oder zu Fuß.`,
@@ -1492,7 +1510,8 @@ function renderFeed(role) {
     if (kind) return jokerLine(e, kind, role, who);
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
-      case "jkgive": return ["sys", "Spielleitung", `${e.delta > 0 ? "+" + e.delta : e.delta} Joker „${JOKERS[e.kind]?.name || e.kind}“` + (role === "lead" ? ` für die ${roleName(e.team)}` : e.delta > 0 ? " für euch." : " weniger.")];
+      case "jkgive": return ["sys", "Spielleitung", e.min ? `Joker „${JOKERS[e.kind]?.name || e.kind}“ dauert ab jetzt ${e.min} Min.` + (role === "lead" ? ` (${roleName(e.team)})` : "")
+        : `${e.delta > 0 ? "+" + e.delta : e.delta} Joker „${JOKERS[e.kind]?.name || e.kind}“` + (role === "lead" ? ` für die ${roleName(e.team)}` : e.delta > 0 ? " für euch." : " weniger.")];
       case "jkans": return ["claim", "Antwort", `${JOKERS[e.kind]?.name || "Frage"}: ${e.kind === "route" ? "Welche Straße als Nächstes?" : `„${e.q}“`} → ${e.text}`];
       case "reveal": return ["reveal", e.ping && role !== "runner" ? "Sofortortung" : e.auto ? "GPS-Meldung" : "Meldung", [e.fog ? "nur ungefähr (±1,5 km)" : e.place || (e.lat != null ? fmtCoord(e) : ""), e.fog ? e.place : null, e.camo ? "verborgen" : null, e.mode, e.dir, e.note, e.lat != null && !e.fog && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
       case "out": return ["claim", "Spielfeld verlassen", `${who} ist außerhalb des Spielfelds. Standort ist jetzt live für alle Jäger.`];
