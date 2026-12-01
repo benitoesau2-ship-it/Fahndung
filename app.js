@@ -388,6 +388,7 @@ function renderGps() {
 
 /* ---------- Spiel ---------- */
 function closeGame() {
+  if (G.mapFull) { document.body.classList.remove("map-open"); G.mapFull = null; }
   G.unsubs.forEach(u => { try { u(); } catch {} });
   if (G.map) { G.map.remove(); }
   stopReplay();
@@ -513,6 +514,7 @@ async function shareLink(btn, hash, text) {
 }
 
 function build(key) {
+  if (G.mapFull) { document.body.classList.remove("map-open"); G.mapFull = null; }
   if (G.map) { G.map.remove(); G.map = null; G.layers = null; G.fitFor = null; }
   const app = $("#app"), g = G.game;
   if (key === "join" && g.codes) {
@@ -718,7 +720,7 @@ function initReplay() {
   if (R.map && R.map.getContainer() === el) { R.map.invalidateSize({ animate: false }); return; }
   stopReplay(); if (R.map) { try { R.map.remove(); } catch {} }
   R.map = L.map(el, { zoomControl: true, zoomAnimation: false, fadeAnimation: false }).setView([52.6, 10.5], 13);
-  addBaseLayers(R.map);
+  addBaseLayers(R.map); addFullscreen(R.map);
   if (FIELD.loaded) {
     const fs = FIELD.style || {}, edge = kmlColor(fs.line, { color: "#e61e1e", opacity: 1 });
     L.polygon(FIELD.poly, { color: edge.color, weight: 2, fillOpacity: .06, interactive: false }).addTo(R.map);
@@ -929,7 +931,7 @@ function updateLead() {
         h("h3", null, `${nickOf(c.by)} meldet: Gefasst!`), h("p", null, "Die Gejagten können bestätigen oder bestreiten. Als Spielleitung kannst du direkt entscheiden."),
         h("div", { class: "btns" }, h("button", { class: "hunt", onclick: confirmCatch }, "Gefasst – Jäger gewinnen"), h("button", { class: "ghost", onclick: rejectCatch }, "Nicht gefasst – weiter")))); }
   }
-  drawMap("lead");
+  drawMap("lead"); updateMapInfo();
 }
 
 /* ---------- Regeln & Joker (im Spiel, für beide Rollen) ---------- */
@@ -1073,11 +1075,45 @@ function addBaseLayers(map) {
     return btn; } });
   new Toggle().addTo(map);
 }
+/* Vollbild für die Karte: Die Karte legt sich über die ganze Seite (echtes Browser-Vollbild gibt es auf dem
+   iPhone für Webseiten nicht). Oben links eine kleine Info-Leiste mit Countdown und dringenden Hinweisen. */
+function addFullscreen(map) {
+  const el = map.getContainer();
+  const Ctl = L.Control.extend({ options: { position: "topright" }, onAdd() {
+    const btn = L.DomUtil.create("button", "maptoggle mapfull-btn");
+    btn.type = "button"; btn.textContent = "⛶"; btn.title = "Vollbild"; btn.setAttribute("aria-label", "Karte im Vollbild");
+    L.DomEvent.disableClickPropagation(btn);
+    btn.addEventListener("click", () => setMapFull(map, !el.classList.contains("mapfull")));
+    return btn; } });
+  new Ctl().addTo(map);
+  const info = L.DomUtil.create("div", "mapfull-info", el); info.setAttribute("aria-live", "polite");
+  L.DomEvent.disableClickPropagation(info);
+}
+function setMapFull(map, on) {
+  const el = map.getContainer();
+  el.classList.toggle("mapfull", on); document.body.classList.toggle("map-open", on);
+  const btn = el.querySelector(".mapfull-btn"); if (btn) { btn.textContent = on ? "✕" : "⛶"; btn.title = on ? "Vollbild beenden" : "Vollbild"; btn.setAttribute("aria-label", btn.title); }
+  G.mapFull = on ? map : null;
+  setTimeout(() => { map.invalidateSize(); if (map === G.map) { G.fitFor = null; mapSig = ""; update(); } }, 60);
+  updateMapInfo();
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && G.mapFull) setMapFull(G.mapFull, false); });
+function updateMapInfo() {
+  const map = G.mapFull, el = map?.getContainer().querySelector(".mapfull-info"); if (!el) return;
+  const g = G.game, ph = g?.status === "running" ? phase() : null, now = Date.now();
+  if (!ph) { el.textContent = map === R.map ? "Rückblick" : ""; el.hidden = !el.textContent; return; }
+  const lines = [`${ph.hunting ? "Nächste Meldung" : "Vorsprung"} ${dur(ph.next - now)} · Ende ${dur(ph.end - now)}`];
+  const role = isLead() ? "lead" : me()?.role;
+  const alerts = [...document.querySelectorAll("#board .alert")].map(a => a.textContent.trim()).filter(Boolean).slice(0, 2);
+  el.replaceChildren(h("div", { class: "mono" }, lines[0]), ...alerts.map(a => h("div", { class: "mf-alert" }, a)),
+    ...(role === "runner" && GPS.fresh() && goalLine() ? [h("div", null, `${fmtKm(kmToLine(GPS.fix, goalLine().pts))} bis zum Ziel`)] : []));
+  el.hidden = false;
+}
 function initMap(trail) {
   const el = $("#map"); if (!el) return;
   if (!window.L) { el.classList.add("empty"); el.textContent = "Karte konnte nicht geladen werden."; return; }
   G.map = L.map(el, { zoomControl: true, attributionControl: true }).setView([51.16, 10.45], 6);
-  addBaseLayers(G.map);
+  addBaseLayers(G.map); addFullscreen(G.map);
   G.layers = L.layerGroup().addTo(G.map); mapSig = ""; G.fieldLayer = null;
   G.trail = trail;
   drawField();
@@ -1712,7 +1748,7 @@ function update() {
   if (hh) { hh.textContent = ph.hunting ? `Die Jagd läuft. Nächste Meldung um ${clock(ph.next)} Uhr.` : `Ihr dürft um ${clock(ph.first)} Uhr losfahren.`;
     const cb = $("#h-catch"); if (cb) cb.disabled = !!g.claim || !ph.hunting;
     renderJokerButtons("hunter"); }
-  drawMap(role);
+  drawMap(role); updateMapInfo();
 }
 function jokerBoard(role, now) {
   const out = [], until = u => clock(u.at + uMs(u));
