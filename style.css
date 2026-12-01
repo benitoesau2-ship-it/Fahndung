@@ -179,3 +179,30 @@ button.small{padding:4px 10px;font-size:.85rem;min-height:0}
 .jk-until.over{color:var(--hunter)}
 .jk-untilclock{color:var(--muted)}
 .map.map-wait{display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;background:var(--surface);border:1px dashed var(--line);color:var(--muted);min-height:140px;height:auto}
+
+/* Reiter (Tabs) */
+.tabs{position:sticky;top:0;z-index:30;display:flex;gap:4px;margin:0 -4px;padding:6px 4px;background:var(--bg);border-bottom:2px solid var(--ink);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:1 1 auto;min-width:0;padding:8px 4px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-family:var(--f-display);font-size:.95rem;text-transform:uppercase;letter-spacing:0;white-space:nowrap}
+.tab[aria-selected="true"]{background:var(--ink);color:var(--bg)}
+.tab .badge{display:inline-block;min-width:1.35em;margin-left:5px;padding:0 5px;border-radius:999px;background:var(--hunter);color:#fff;font-family:var(--f-body);font-size:.72rem;line-height:1.5;vertical-align:middle;text-align:center}
+.tab .badge[hidden]{display:none}
+.tabpane{display:flex;flex-direction:column;gap:16px}
+.tabpane[hidden]{display:none}
+.alerts{display:flex;flex-direction:column;gap:12px}
+.alerts:empty,.alerts > div:empty{display:none}
+.alerts:not(:has(> :not([hidden]):not(:empty))){display:none}
+.wrap > .top button{font-size:.88rem}
+.catchbar{padding:12px 14px;gap:8px}
+.catchbar .btns{align-items:center}
+.catchbar .note{flex:1;min-width:10rem}
+details.manual summary{cursor:pointer;font-weight:600;padding:6px 0}
+details.manual[open] summary{margin-bottom:10px}
+/* kompakte Kopfzeile im Spiel */
+[hidden]{display:none !important}
+.wrap > .top{gap:6px 10px}
+.wrap > .top .label{display:none}
+.wrap > .top h2{font-size:1.3rem}
+.wrap > .top .pill{font-size:.74rem}
+.wrap > .top .btns{gap:6px}
+.wrap > .top button{padding:6px 12px}
