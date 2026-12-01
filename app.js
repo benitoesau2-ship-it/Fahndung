@@ -477,7 +477,7 @@ function render() {
   if (G.built !== key) { G.built = key; build(key); }
   update();
 }
-// Karte: Gejagte sehen sie ab Spielstart, Jäger erst nach dem Vorsprung der Gejagten, die Spielleitung immer.
+// Karte: Gejagte sehen sie immer (auch in der Lobby), Jäger erst nach dem Vorsprung der Gejagten, die Spielleitung immer.
 function viewKey() {
   const p = me();
   if (isLead()) return `${G.game.status}|lead`;
@@ -563,7 +563,7 @@ function build(key) {
         h("div", { class: "where" }, "Warten auf Abfahrt"),
         h("div", { class: "meta" }, `Spielfeld ${fieldName(gameFieldId())} · Spieldauer ${g.durationMin / 60} Std. · Vorsprung ${g.headstartMin} Min. · Meldung alle ${g.intervalMin} → ${Math.min(MIN_IV, g.intervalMin)} Min.`)),
       gpsBar(),
-      g.codes ? mapPlaceholder() : h("div", { id: "map", class: "map" }),
+      g.codes && role !== "runner" ? mapPlaceholder() : h("div", { id: "map", class: "map" }),
       h("div", { class: "grid" },
         h("div", { class: "panel" },
           h("h3", null, "Startklar?"),
@@ -573,7 +573,7 @@ function build(key) {
           isHost ? h("div", { class: "btns" }, h("button", { class: "big", id: "start", onclick: startGame }, "Jagd starten")) : h("p", { class: "note" }, "Die Spielleitung startet die Jagd.")),
         side(roster, feedPanel)),
       rulesPanel(role, true)));
-    if (!g.codes) initMap(false);
+    if (!g.codes || role === "runner") initMap(false);
     return;
   }
 
