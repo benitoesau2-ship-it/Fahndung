@@ -178,3 +178,4 @@ button.small{padding:4px 10px;font-size:.85rem;min-height:0}
 .jk-until{font-weight:600}
 .jk-until.over{color:var(--hunter)}
 .jk-untilclock{color:var(--muted)}
+.map.map-wait{display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;background:var(--surface);border:1px dashed var(--line);color:var(--muted);min-height:140px;height:auto}
