@@ -1,0 +1,24 @@
+# Fahndung – Hinweise für Claude
+
+Web-App (GitHub Pages: https://benitoesau2-ship-it.github.io/Fahndung/ – großes F!) für eine Verfolgungsjagd
+mit Auto, Fahrrad und zu Fuß. Kein Bus/Bahn. Spielstand in Firebase/Firestore (`config.js`).
+Antworten an den Nutzer auf Deutsch, einfach erklärt.
+
+## Arbeitsweise (vom Nutzer so gewünscht)
+- **Fertige und getestete Änderungen immer direkt übernehmen:** Pull Request erstellen und selbst mergen
+  (`gh api -X PUT repos/benitoesau2-ship-it/Fahndung/pulls/<n>/merge -f merge_method=merge`),
+  danach prüfen, dass GitHub Pages die neue Version ausliefert, und dem Nutzer Bescheid geben.
+- Ändert sich `firestore.rules`, muss der Nutzer die Regeln selbst in der Firebase-Konsole veröffentlichen – darauf hinweisen.
+- Bei jeder Änderung an App-Dateien den `CACHE`-Namen in `sw.js` hochzählen.
+
+## Testen
+- Nie gegen die echte Firebase-Datenbank testen: In Playwright `config.js` durch `window.FAHNDUNG_FIREBASE={};`
+  ersetzen (Demo-Modus, Daten nur im Tab).
+- Lokal: `python3 -m http.server` im Projektordner, dann Playwright gegen `http://localhost:<port>/`.
+
+## Aufbau
+- `app.js`: ganze App (Spielleitung mit geheimem Link, Team-Codes in Sammlung `codes`, Joker beider Teams,
+  Live-Ping außerhalb des Spielfelds, Meldetakt, Regeln im Spiel).
+- `felder/`: Spielfelder als KML + `felder/index.json`. Polygon = Grenze, Linie mit Namen „ZIEL…“ = Ziel-Linie,
+  Punkt = Start. Neues Feld: KML anlegen, in `index.json` eintragen, in `sw.js` (FILES) ergänzen.
+- `android/`, `ios/`, `capacitor.config.json`: native App mit Hintergrund-GPS (vorbereitet, noch ungetestet).
