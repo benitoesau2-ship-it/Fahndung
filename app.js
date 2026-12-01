@@ -720,7 +720,7 @@ function updateLead() {
     for (const team of ["runner", "hunter"]) {
       const aj = activeJoker(team, now);
       kids.push(h("div", { class: "meta" }, `Joker ${roleName(team)} – `, aj ? `läuft: ${aj.name} (${dur(aj.left)}) · ` : "",
-        (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => jkTotal(k)).map(k => `${JOKERS[k].name} ${jkUses(k).length}/${jkTotal(k)}`).join(" · ") || "keine"));
+        (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => jkTotal(k)).map(k => `${JOKERS[k].name} ${jkUses(k).length}/${jkTotal(k)}` + (jkDeadline(k) ? (jkExpired(k, now) ? " (abgelaufen)" : ` (bis ${clock(jkDeadline(k))})`) : "")).join(" · ") || "keine"));
     }
     kids.push(...jokerBoard("lead", now));
     if (ph.late) kids.push(h("div", { class: "alert" }, `Meldung überfällig seit ${dur(now - ph.slotStart - ph.grace)}`));
@@ -744,7 +744,7 @@ function rulesPanel(role, open) {
   const li = (title, ...txt) => h("li", null, h("b", null, title), ...txt);
   const sec = (title, ...items) => [h("h4", { class: "rules-h" }, title), h("ul", { class: "rules" }, ...items)];
   const jkList = team => (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => jkTotal(k) > 0)
-    .map(k => li(`${JOKERS[k].name} · ${jkTotal(k)}×` + (JOKERS[k].min ? ` · ${jkMin(k)} Min.` : ""), jt(k, "desc") + (JOKERS[k].visible && role !== "lead" ? " Das andere Team sieht diesen Joker, weil es sich daran halten muss." : "")));
+    .map(k => li(`${JOKERS[k].name} · ${jkTotal(k)}×` + (JOKERS[k].min ? ` · ${jkMin(k)} Min.` : ""), (untilText(k) ? `Nur ${untilText(k)}. ` : "") + jt(k, "desc") + (JOKERS[k].visible && role !== "lead" ? " Das andere Team sieht diesen Joker, weil es sich daran halten muss." : "")));
   const jkSec = team => { const l = jkList(team); return sec(role === "lead" ? `Joker der ${roleName(team)}` : "Eure Joker", ...(l.length ? l : [li("Keine", "Ihr habt gerade keine Joker. Die Spielleitung kann euch welche geben.")])); };
   const runnerJ = jkSec("runner"), hunterJ = jkSec("hunter");
   return h("details", { class: "panel rules-panel", ...(open ? { open: true } : {}) },
@@ -1163,8 +1163,8 @@ const jt = (k, f) => JOKERS[k][f].replaceAll("{m}", jkMin(k));
 const jkLeft = (kind, now = Date.now()) => Math.max(0, ...jkUses(kind).map(u => u.at + uMs(u) - now));
 function jokerSet() {
   const e = G.events.find(x => x.id === "jokerset");
-  if (e) return { runner: e.runner || {}, hunter: e.hunter || {}, dur: e.dur || {} };
-  return { runner: { funk: G.game?.jokers ?? 1, border: 1, radar: 1 }, hunter: { ping: 1, peek: 1, hot: 1 }, dur: {} };
+  if (e) return { runner: e.runner || {}, hunter: e.hunter || {}, dur: e.dur || {}, until: e.until || {} };
+  return { runner: { funk: G.game?.jokers ?? 1, border: 1, radar: 1 }, hunter: { ping: 1, peek: 1, hot: 1 }, dur: {}, until: {} };
 }
 const jkTotal = kind => jokerSet()[JOKERS[kind].team][kind] || 0;
 const jkRemaining = kind => Math.max(0, jkTotal(kind) - jkUses(kind).length);
@@ -1193,9 +1193,25 @@ function activeJoker(team, now = Date.now()) {
   }
   return null;
 }
+/* Zeitfenster: Die Spielleitung kann einen Joker auf „bis X Minuten nach Spielstart“ begrenzen (jokerset.until).
+   Beide Teams sehen die Frist am Knopf und in den Regeln. */
+const jkUntil = k => +(jokerSet().until?.[k]) || 0;
+const jkDeadline = k => { const m = jkUntil(k); return m && G.game?.startedAt ? G.game.startedAt + m * MINUTE : null; };
+const jkExpired = (k, now = Date.now()) => { const d = jkDeadline(k); return !!d && now > d; };
+const untilText = k => { const m = jkUntil(k); if (!m) return ""; const d = jkDeadline(k);
+  return d ? `einsetzbar bis ${clock(d)} Uhr` : `einsetzbar bis ${m} Min. nach Spielstart`; };
+async function setJokerUntil(kind, minutes) {
+  const set = jokerSet(), m = Math.max(0, Math.min(24 * 60, Math.round(+minutes || 0)));
+  if (m === jkUntil(kind)) return;
+  const until = { ...set.until }; if (m) until[kind] = m; else delete until[kind];
+  try {
+    await setEvent("jokerset", { type: "jokerset", runner: set.runner, hunter: set.hunter, dur: set.dur, until });
+    if (G.game.status === "running") await addEvent({ type: "jkgive", team: JOKERS[kind].team, kind, delta: 0, until: m || -1 });
+  } catch (x) { console.error(x); }
+}
 function canDraw(kind, now = Date.now()) {
   const d = JOKERS[kind], ph = phase(now);
-  return G.game?.status === "running" && jkRemaining(kind) > 0 && !activeJoker(d.team, now) && (d.team === "runner" || !!ph?.hunting);
+  return G.game?.status === "running" && jkRemaining(kind) > 0 && !jkExpired(kind, now) && !activeJoker(d.team, now) && (d.team === "runner" || !!ph?.hunting);
 }
 const jkArmed = {};
 async function drawJoker(kind, btn) {
@@ -1219,14 +1235,14 @@ function renderJokerButtons(team) {
   const el = $(team === "runner" ? "#r-jokers" : "#h-jokers"); if (!el) return;
   const now = Date.now(), set = jokerSet()[team], aj = activeJoker(team, now), ph = phase(now);
   const kinds = (team === "runner" ? JK_RUNNER : JK_HUNTER).filter(k => (set[k] || 0) > 0 || jkUses(k).length);
-  const sig = kinds.map(k => k + jkRemaining(k) + (jkArmed[k] ? "a" : "") + (canDraw(k, now) ? "c" : "")).join() + (aj ? aj.kind + Math.ceil(aj.left / 1000) : "") + !!ph?.hunting;
+  const sig = kinds.map(k => k + jkRemaining(k) + (jkArmed[k] ? "a" : "") + (canDraw(k, now) ? "c" : "") + (jkExpired(k, now) ? "x" : "") + untilText(k)).join() + (aj ? aj.kind + Math.ceil(aj.left / 1000) : "") + !!ph?.hunting;
   if (sig === G.jkSig) return; G.jkSig = sig;
   el.replaceChildren(...[...(kinds.length ? kinds.map(k => {
     const d = JOKERS[k], left = jkRemaining(k), running = aj?.kind === k;
     return h("div", { class: "jk" },
       h("button", { type: "button", class: "ghost", id: "jk-" + k, disabled: !canDraw(k, now), onclick: e => drawJoker(k, e.currentTarget) },
-        jkArmed[k] ? "Sicher? Nochmal tippen" : running ? `${d.name} läuft · ${dur(aj.left)}` : `${d.name} (${left} übrig)`),
-      h("span", { class: "note" }, jt(k, "short")));
+        jkArmed[k] ? "Sicher? Nochmal tippen" : running ? `${d.name} läuft · ${dur(aj.left)}` : jkExpired(k, now) && left ? `${d.name} – abgelaufen` : `${d.name} (${left} übrig)`),
+      h("span", { class: "note" }, jt(k, "short"), untilText(k) ? h("b", { class: "jk-until" + (jkExpired(k, now) ? " over" : "") }, " · " + (jkExpired(k, now) ? untilText(k).replace("einsetzbar bis", "war einsetzbar bis") : untilText(k))) : null));
   }) : [h("p", { class: "note" }, "Ihr habt gerade keine Joker. Die Spielleitung kann euch welche geben.")]),
     aj ? h("p", { class: "note" }, `${aj.name} läuft noch ${dur(aj.left)} – erst danach kann der nächste Joker gezogen werden.`) : null,
     team === "hunter" && !ph?.hunting ? h("p", { class: "note" }, "Eure Joker gehen erst nach dem Vorsprung.") : null].filter(Boolean));
@@ -1300,7 +1316,7 @@ function renderQuestions() { // im Panel der Gejagten, nur neu zeichnen, wenn si
 async function setJokerCount(kind, delta) {
   const d = JOKERS[kind], set = jokerSet(), cur = set[d.team][kind] || 0;
   const next = Math.max(jkUses(kind).length, Math.min(20, cur + delta)); if (next === cur) return;
-  const ns = { runner: { ...set.runner }, hunter: { ...set.hunter }, dur: { ...set.dur } }; ns[d.team][kind] = next;
+  const ns = { runner: { ...set.runner }, hunter: { ...set.hunter }, dur: { ...set.dur }, until: { ...set.until } }; ns[d.team][kind] = next;
   try {
     await setEvent("jokerset", { type: "jokerset", ...ns });
     if (G.game.status === "running") await addEvent({ type: "jkgive", team: d.team, kind, delta: next - cur });
@@ -1310,7 +1326,7 @@ async function setJokerDur(kind, minutes) {
   const d = JOKERS[kind], set = jokerSet(), m = Math.max(1, Math.min(180, Math.round(+minutes || d.min)));
   if (m === jkMin(kind)) return;
   try {
-    await setEvent("jokerset", { type: "jokerset", runner: set.runner, hunter: set.hunter, dur: { ...set.dur, [kind]: m } });
+    await setEvent("jokerset", { type: "jokerset", runner: set.runner, hunter: set.hunter, dur: { ...set.dur, [kind]: m }, until: set.until });
     if (G.game.status === "running") await addEvent({ type: "jkgive", team: d.team, kind, delta: 0, min: m });
   } catch (x) { console.error(x); }
 }
@@ -1321,19 +1337,23 @@ function jokerEditor() {
       h("div", { class: "jk-name" }, h("b", null, JOKERS[k].name), h("span", { class: "note" }, jt(k, "short")),
         JOKERS[k].min ? h("label", { class: "jk-dur" }, "Dauer ",
           h("input", { type: "number", min: "1", max: "180", step: "1", inputmode: "numeric", id: "jkd-" + k, value: jkMin(k), "aria-label": JOKERS[k].name + " Dauer in Minuten",
-            onchange: e => setJokerDur(k, e.target.value) }), " Min.") : null),
+            onchange: e => setJokerDur(k, e.target.value) }), " Min.") : null,
+        h("label", { class: "jk-dur" }, "nur bis ",
+          h("input", { type: "number", min: "0", max: "1440", step: "5", inputmode: "numeric", id: "jku-" + k, value: jkUntil(k) || "", placeholder: "–", "aria-label": JOKERS[k].name + " einsetzbar bis Minute",
+            onchange: e => setJokerUntil(k, e.target.value) }), " Min. nach Start", h("span", { class: "jk-untilclock", id: "jkuc-" + k }))),
       h("button", { type: "button", class: "ghost small", "aria-label": JOKERS[k].name + " weniger", onclick: () => setJokerCount(k, -1) }, "−"),
       h("span", { class: "jk-count", id: "jkc-" + k }, "0"),
       h("button", { type: "button", class: "ghost small", "aria-label": JOKERS[k].name + " mehr", onclick: () => setJokerCount(k, +1) }, "+"))));
   return h("div", null, h("h3", null, "Joker"),
-    h("p", { class: "note" }, "Lege fest, wie oft jedes Team welchen Joker ziehen darf und wie lange er dauert. Auch während des Spiels kannst du Joker dazugeben oder die Dauer ändern – das Team bekommt eine Nachricht, das andere Team merkt nichts. Eine neue Dauer gilt für Joker, die danach gezogen werden."),
+    h("p", { class: "note" }, "Lege fest, wie oft jedes Team welchen Joker ziehen darf, wie lange er dauert und bis wann er einsetzbar ist („nur bis 60 Min. nach Start“ = nur in der ersten Stunde, leer = ohne Grenze). Auch während des Spiels kannst du Joker dazugeben oder die Dauer ändern – das Team bekommt eine Nachricht, das andere Team merkt nichts. Eine neue Dauer gilt für Joker, die danach gezogen werden."),
     h("div", { class: "jk-cols" }, col("runner", JK_RUNNER), col("hunter", JK_HUNTER)));
 }
 function updateJokerEditor() {
   for (const k of Object.keys(JOKERS)) { const c = $("#jkc-" + k); if (!c) continue;
     const used = jkUses(k).length, tot = jkTotal(k), left = k === "border" ? borderLeft() : JOKERS[k].min ? jkLeft(k) : 0;
     c.textContent = G.game.status === "running" ? `${used}/${tot}` + (left ? ` · läuft ${dur(left)}` : "") : String(tot);
-    c.title = G.game.status === "running" ? `${used} von ${tot} gezogen` : ""; }
+    c.title = G.game.status === "running" ? `${used} von ${tot} gezogen` : "";
+    const uc = $("#jkuc-" + k); if (uc) uc.textContent = jkDeadline(k) ? ` (${clock(jkDeadline(k))} Uhr${jkExpired(k) ? ", abgelaufen" : ""})` : ""; }
 }
 
 /* ---------- Live-Aktualisierung ---------- */
@@ -1533,7 +1553,7 @@ function renderFeed(role) {
     if (kind) return jokerLine(e, kind, role, who);
     switch (e.type) {
       case "start": return ["sys", "Start", "Die Jagd hat begonnen. Vorsprung läuft."];
-      case "jkgive": return ["sys", "Spielleitung", e.min ? `Joker „${JOKERS[e.kind]?.name || e.kind}“ dauert ab jetzt ${e.min} Min.` + (role === "lead" ? ` (${roleName(e.team)})` : "")
+      case "jkgive": return ["sys", "Spielleitung", e.until ? `Joker „${JOKERS[e.kind]?.name || e.kind}“ ist ` + (e.until > 0 ? `ab jetzt nur noch bis ${clock(G.game.startedAt + e.until * MINUTE)} Uhr einsetzbar.` : "jetzt ohne Zeitgrenze einsetzbar.") + (role === "lead" ? ` (${roleName(e.team)})` : "") : e.min ? `Joker „${JOKERS[e.kind]?.name || e.kind}“ dauert ab jetzt ${e.min} Min.` + (role === "lead" ? ` (${roleName(e.team)})` : "")
         : `${e.delta > 0 ? "+" + e.delta : e.delta} Joker „${JOKERS[e.kind]?.name || e.kind}“` + (role === "lead" ? ` für die ${roleName(e.team)}` : e.delta > 0 ? " für euch." : " weniger.")];
       case "jkans": return ["claim", "Antwort", `${JOKERS[e.kind]?.name || "Frage"}: ${e.kind === "route" ? "Welche Straße als Nächstes?" : `„${e.q}“`} → ${e.text}`];
       case "reveal": return ["reveal", e.ping && role !== "runner" ? "Sofortortung" : e.auto ? "GPS-Meldung" : "Meldung", [e.fog ? "nur ungefähr (±1,5 km)" : e.place || (e.lat != null ? fmtCoord(e) : ""), e.fog ? e.place : null, e.camo ? "verborgen" : null, e.mode, e.dir, e.note, e.lat != null && !e.fog && !inField(e) ? "⚠ außerhalb des Spielfelds" : null].filter(Boolean).join(" · ")];
