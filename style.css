@@ -174,3 +174,4 @@ button.small{padding:4px 10px;font-size:.85rem;min-height:0}
 .jk-count{min-width:4.5rem;text-align:center;font-family:var(--f-mono);font-weight:700}
 .jk-dur{display:flex;align-items:center;gap:4px;font-size:.8rem;margin-top:2px}
 .jk-dur input{width:4.2rem;padding:2px 6px;min-height:0}
+.board .alert.gift{background:#1f8a4c}
