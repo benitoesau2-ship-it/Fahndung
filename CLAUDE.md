@@ -31,3 +31,10 @@ Antworten an den Nutzer auf Deutsch, einfach erklärt.
 - `felder/`: Spielfelder als KML + `felder/index.json`. Polygon = Grenze, Linie mit Namen „ZIEL…“ = Ziel-Linie,
   Punkt = Start. Neues Feld: KML anlegen, in `index.json` eintragen, in `sw.js` (FILES) ergänzen.
 - `android/`, `ios/`, `capacitor.config.json`: native App mit Hintergrund-GPS (vorbereitet, noch ungetestet).
+
+## Notenblatt-Spieler (`noten/`)
+- Eigene, unabhängige App unter `/Fahndung/noten/` (eigenes Manifest, eigener Service Worker `noten/sw.js` mit Cache `noten-vN` –
+  bei Änderungen an `noten/` dort hochzählen, nicht in der Fahndung-`sw.js`).
+- Scannen: Bild → Claude API (`claude-opus-5-5`) über das gebündelte offizielle SDK `noten/anthropic.js`
+  (esbuild-Bundle von `@anthropic-ai/sdk`), API-Schlüssel gibt der Nutzer in der App ein (nur localStorage).
+- Testen mit Playwright: `api.anthropic.com` per `page.route` mit einem SSE-Stream nachbilden, nie echten Schlüssel nutzen.
