@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Notenblatt-Spieler</title>
+<meta name="theme-color" content="#e5321c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Noten">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Spectral:wght@600;700&family=Public+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: freundlich, klar, ein Werkzeug fürs Notenpult
+   IDEA: ein Notenblatt, das zur Klavierwalze wird
+   PICTURE: große Notenrolle mit rotem Abspielstrich, Notennamen in den Balken
+   COLOUR and TYPE: weißes Papier, Tintenschwarz, Stimmen in Blau/Rot/Ocker, Spectral + Public Sans
+   LAYOUT: Scannen oben, Rolle und Steuerung als Mitte, Notentext zum Korrigieren darunter */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10151c);--ink:light-dark(#111a22,#eef1f4);--mut:light-dark(#5b6670,#9aa6b2);--line:light-dark(#dfe3e7,#2a333d);--card:light-dark(#f3f5f7,#18202a);--acc:#e5321c;--v0:light-dark(#2a5db0,#6f9cf0);--v1:light-dark(#c4364f,#f0778c);--v2:light-dark(#a06d00,#e0b040);--v3:light-dark(#6a4fb3,#a68df0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Public Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3.5vw,48px) max(5vw,16px,env(safe-area-inset-right)) clamp(20px,3.5vw,48px) max(5vw,16px,env(safe-area-inset-left));max-width:1240px;margin:0 auto}
+h1{font:700 clamp(32px,5vw,48px)/1.05 Spectral,Georgia,serif;margin:0 0 6px;text-wrap:balance}
+h2{font:600 22px/1.2 Spectral,Georgia,serif;margin:0 0 10px}
+p{margin:0 0 10px;max-width:68ch}.mut{color:var(--mut)}.small{font-size:13px}
+button,.btn{font:600 16px "Public Sans",sans-serif;min-height:44px;padding:0 18px;border-radius:10px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+button:hover,.btn:hover{background:var(--card)}button:disabled{opacity:.45;cursor:not-allowed}
+.pri,.pri:hover{background:var(--ink);color:var(--bg)}.pri:hover{opacity:.88}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select,textarea{font:16px "Public Sans",sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:8px;min-height:44px;padding:0 10px}
+label{display:inline-flex;align-items:center;gap:8px;font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.scan{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,260px);gap:20px;align-items:start;margin-top:18px}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:18px;background:var(--card)}
+.drop.over{border-color:var(--acc)}
+.thumb{border-radius:10px;border:1px solid var(--line);background:var(--card);min-height:120px;display:grid;place-items:center;overflow:hidden}
+.thumb img{width:100%;max-height:320px;object-fit:contain;display:block}
+#status{margin-top:10px;min-height:1.5em}#status.err{color:var(--acc)}
+.player{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--card)}
+.head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:end;margin-bottom:12px}
+#title{font:700 26px Spectral,Georgia,serif;border:0;border-bottom:1.5px dashed var(--line);border-radius:0;background:transparent;padding:0;width:min(100%,520px)}
+.roll{position:relative;height:clamp(260px,42vh,420px);overflow-x:auto;overflow-y:hidden;background:var(--bg);border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.roll canvas{display:block;height:100%}
+#ph{position:absolute;top:0;bottom:0;width:2px;background:var(--acc);pointer-events:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 20%,transparent)}
+.trans{margin-top:14px;display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center}
+#play{min-width:130px;justify-content:center;background:var(--acc);border-color:var(--acc);color:#fff}
+#time{font-variant-numeric:tabular-nums;white-space:nowrap}
+input[type=range]{min-height:auto;padding:0;width:140px;accent-color:var(--acc)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.chip{min-height:36px;padding:0 12px;border-radius:99px;font-size:14px;border-width:1.5px}
+.chip i{width:12px;height:12px;border-radius:50%;display:inline-block}
+.chip.off{opacity:.45;text-decoration:line-through}
+textarea{width:100%;min-height:190px;padding:12px;font:15px/1.6 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+code{background:var(--card);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.hidden{display:none!important}
+@media(max-width:600px){.scan{grid-template-columns:1fr}.thumb:has(span){display:none}input[type=range]{width:110px}}
+@media(prefers-reduced-motion:reduce){#ph{box-shadow:none}}
+</style>
+</head>
+<body>
+<header class="band" style="padding-top:max(clamp(20px,3.5vw,48px),env(safe-area-inset-top))">
+  <h1>Notenblatt scannen &amp; abspielen</h1>
+  <p class="mut">Fotografiere ein Notenblatt – Claude liest die Noten, und du hörst sie sofort. Fehler kannst du unten im Notentext verbessern.</p>
+  <div class="scan">
+    <div class="drop" id="drop">
+      <div class="row">
+        <label class="btn pri" for="cam">Foto aufnehmen</label>
+        <input id="cam" type="file" accept="image/*" capture="environment" class="hidden">
+        <label class="btn" for="pick">Bild auswählen</label>
+        <input id="pick" type="file" accept="image/*" class="hidden">
+        <button id="again" disabled>Nochmal lesen</button>
+      </div>
+      <p class="small mut" style="margin-top:10px">Oder Bild hierher ziehen. Tipp: gerade von oben, gutes Licht, ganze Seite im Bild.</p>
+      <div id="status" class="small" role="status"></div>
+    </div>
+    <div class="thumb" id="thumb"><span class="small mut">Noch kein Bild</span></div>
+  </div>
+</header>
+
+<section class="player">
+  <div class="band">
+    <div class="head">
+      <input id="title" value="Alle meine Entchen" aria-label="Titel">
+      <span class="small mut" id="info"></span>
+    </div>
+    <div class="roll" id="roll"><canvas id="cv"></canvas><div id="ph"></div></div><span id="probe" class="hidden"></span>
+    <div class="chips" id="chips"></div>
+    <div class="trans">
+      <button id="play">▶ Abspielen</button>
+      <button id="stop">■ Stopp</button>
+      <span id="time">0:00 / 0:00</span>
+      <label>Tempo <input type="range" id="bpm" min="30" max="220" value="100"> <b id="bpmv">100</b></label>
+      <label>Transponieren <select id="tr"></select></label>
+      <label>Klang <select id="snd"><option value="piano">Klavier</option><option value="organ">Orgel</option><option value="box">Spieluhr</option><option value="flute">Flöte</option></select></label>
+      <label><input type="checkbox" id="loop" style="min-height:auto;width:20px;height:20px"> Wiederholen</label>
+    </div>
+    <p class="small mut" style="margin-top:10px">Leertaste: Start/Pause · Klick in die Rolle: dorthin springen</p>
+  </div>
+</section>
+
+<section class="band">
+  <h2>Notentext</h2>
+  <p class="mut">Hier steht, was gelesen wurde. Eine Zeile pro Stimme, z.&nbsp;B. <code>Melodie: C4 D4 E4:2 | G4+B4:0.5 r:1</code>. Ton + Oktave (C4 = eingestrichenes C), <code>#</code>/<code>b</code> für Vorzeichen, nach dem Doppelpunkt die Länge in Vierteln (1 = Viertel, 0.5 = Achtel, 2 = Halbe), <code>r</code> = Pause, <code>+</code> = Akkord, <code>|</code> = Taktstrich.</p>
+  <textarea id="txt" spellcheck="false" aria-label="Notentext"></textarea>
+  <div class="row" style="margin-top:10px">
+    <label>Schläge pro Takt <input type="number" id="bpb" min="1" max="12" value="4" style="width:80px"></label>
+    <button id="demo">Beispiel laden</button>
+    <button id="copy">Notentext kopieren</button>
+    <span id="perr" class="small" style="color:var(--acc)"></span>
+  </div>
+  <details id="set" style="margin-top:22px">
+    <summary>Einstellungen: Claude-Schlüssel zum Scannen</summary>
+    <p class="mut">Damit Claude die Noten lesen kann, braucht die App einen API-Schlüssel von <a href="https://console.anthropic.com/settings/keys">console.anthropic.com</a> (eigenes Konto mit etwas Guthaben, nicht dasselbe wie dein Claude-Abo). Ein Scan kostet ungefähr 5–15 Cent. Der Schlüssel bleibt nur auf diesem Gerät gespeichert und wird nur an Anthropic geschickt.</p>
+    <div class="row">
+      <input id="key" type="password" autocomplete="off" placeholder="sk-ant-…" style="flex:1 1 260px" aria-label="API-Schlüssel">
+      <button id="savekey" class="pri">Speichern</button>
+      <button id="delkey">Löschen</button>
+    </div>
+    <p id="keyst" class="small mut" style="margin-top:8px"></p>
+  </details>
+  <p class="small mut" style="margin-top:14px">Beispiel: „Alle meine Entchen“ (Volkslied). Die Notenerkennung durch Claude kann sich irren – vor allem bei Handschrift, sehr vollen Seiten oder unscharfen Fotos.</p>
+</section>
+
+<script type="module">
+import Anthropic from "./anthropic.js";
+{
+const $=id=>document.getElementById(id);
+const DEMO=`Melodie: C4 D4 E4 F4 | G4:2 G4:2 | A4 A4 A4 A4 | G4:4 | A4 A4 A4 A4 | G4:4 | F4 F4 F4 F4 | E4:2 E4:2 | D4 D4 D4 D4 | C4:4
+Bass: C3+G3:4 | C3+E3:4 | F3+A3:4 | C3+E3:4 | F3+A3:4 | C3+E3:4 | F3+A3:4 | C3+G3:4 | G2+D3:4 | C3+E3:4`;
+const NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const VC=['--v0','--v1','--v2','--v3'];
+let song={voices:[],total:0},muted=new Set(),pos=0,playing=false,t0=0,nodes=[],raf=0,ctx=null,master=null,lastBlob=null;
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+
+function midiOf(s){const m=/^([A-Ga-g])(#{1,2}|b{1,2})?(-?\d)$/.exec(s);if(!m)return null;
+  let n={c:0,d:2,e:4,f:5,g:7,a:9,b:11}[m[1].toLowerCase()];const a=m[2]||'';n+=a[0]==='#'?a.length:a[0]==='b'?-a.length:0;return n+12*(+m[3]+1)}
+function nameOf(mi){return NAMES[((mi%12)+12)%12]+(Math.floor(mi/12)-1)}
+function parse(text){const voices=[],bad=[];
+  text.split('\n').forEach((line,i)=>{line=line.trim();if(!line||line.startsWith('//'))return;
+    let name='Stimme '+(voices.length+1);const m=/^([^:|]+?):\s(.*)$/.exec(line);if(m){name=m[1].trim();line=m[2]}
+    const notes=[];let t=0;
+    for(const tok of line.split(/\s+/)){if(!tok||tok==='|')continue;
+      const [p,ds]=tok.split(':');let d=ds===undefined?1:ds.includes('/')?ds.split('/').reduce((a,b)=>a/b):parseFloat(ds);
+      if(!(d>0)){bad.push(tok);continue}
+      let mids=[];if(!/^[rR]$/.test(p)){mids=p.split('+').map(midiOf);if(mids.some(x=>x===null)){bad.push(tok);continue}}
+      notes.push({m:mids,s:t,d});t+=d}
+    if(notes.length)voices.push({name,notes,len:t})});
+  return{voices,bad,total:Math.max(0,...voices.map(v=>v.len))}}
+
+function load(){const r=parse($('txt').value);song=r;
+  $('perr').textContent=r.bad.length?'Nicht verstanden: '+r.bad.slice(0,6).join(' ')+(r.bad.length>6?' …':''):'';
+  if(pos>song.total)pos=0;chips();draw();info();store.set('nb-txt',$('txt').value);store.set('nb-title',$('title').value)}
+function info(){const n=song.voices.reduce((a,v)=>a+v.notes.filter(x=>x.m.length).length,0);
+  $('info').textContent=song.voices.length+(song.voices.length===1?' Stimme':' Stimmen')+' · '+n+' Noten · '+Math.ceil(song.total/bpb())+' Takte';clock()}
+function chips(){$('chips').innerHTML='';song.voices.forEach((v,i)=>{const b=document.createElement('button');b.className='chip'+(muted.has(i)?' off':'');
+  const dot=document.createElement('i');dot.style.background=`var(${VC[i%4]})`;b.append(dot,document.createTextNode(v.name));b.title='Stimme an/aus';
+  b.onclick=()=>{muted.has(i)?muted.delete(i):muted.add(i);chips();draw();if(playing)restart()};$('chips').append(b)})}
+const bpb=()=>Math.max(1,+$('bpb').value||4),bpm=()=>+$('bpm').value,tr=()=>+$('tr').value;
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function clock(){const spb=60/bpm();$('time').textContent=fmt(pos*spb)+' / '+fmt(song.total*spb)}
+
+// --- Notenrolle ---
+const PPB=56;
+function draw(){const cv=$('cv'),roll=$('roll'),H=roll.clientHeight,W=Math.max(roll.clientWidth,Math.ceil(song.total*PPB)+40);
+  const dpr=window.devicePixelRatio||1;cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';const g=cv.getContext('2d');g.scale(dpr,dpr);
+  const pr=$('probe'),col=n=>{pr.style.color=`var(${n})`;return getComputedStyle(pr).color};
+  const all=song.voices.flatMap(v=>v.notes.flatMap(n=>n.m)).map(m=>m+tr());
+  let lo=all.length?Math.min(...all)-2:58,hi=all.length?Math.max(...all)+2:74;if(hi-lo<14){const c=(hi+lo)/2;lo=Math.floor(c-7);hi=Math.ceil(c+7)}
+  const rh=(H-8)/(hi-lo+1),y=m=>4+(hi-m)*rh,X=b=>20+b*PPB;
+  g.clearRect(0,0,W,H);
+  for(let m=lo;m<=hi;m++){if([1,3,6,8,10].includes(((m%12)+12)%12)){g.fillStyle=col('--card');g.fillRect(0,y(m),W,rh)}
+    if(m%12===0){g.fillStyle=col('--mut');g.font='11px Public Sans,sans-serif';g.fillText(nameOf(m),2,y(m)+rh-2)}}
+  for(let b=0,k=0;b<=song.total+.001;b+=bpb(),k++){g.fillStyle=col('--line');g.fillRect(X(b),0,1.5,H);
+    g.fillStyle=col('--mut');g.font='11px Public Sans,sans-serif';if(b<song.total)g.fillText(k+1,X(b)+4,13)}
+  const cur=playing?pos:-1;
+  song.voices.forEach((v,i)=>{const c=col(VC[i%4]);v.notes.forEach(n=>{const on=cur>=n.s&&cur<n.s+n.d;
+    n.m.forEach(m0=>{const m=m0+tr(),w=Math.max(4,n.d*PPB-3),hh=Math.max(6,rh-1);
+      g.globalAlpha=muted.has(i)?.18:on?1:.82;g.fillStyle=on?col('--acc'):c;
+      g.beginPath();g.roundRect?g.roundRect(X(n.s)+1,y(m),w,hh,4):g.rect(X(n.s)+1,y(m),w,hh);g.fill();
+      if(w>26&&hh>=11){g.globalAlpha=1;g.fillStyle='#fff';g.font=`600 ${Math.min(12,hh-2)}px Public Sans,sans-serif`;g.fillText(nameOf(m).replace(/-?\d+$/,''),X(n.s)+6,y(m)+hh/2+4)}})})});
+  g.globalAlpha=1;$('ph').style.left=X(pos)+'px'}
+
+// --- Klang ---
+function audio(){if(!ctx){ctx=new(window.AudioContext||window.webkitAudioContext)();const comp=ctx.createDynamicsCompressor();master=ctx.createGain();master.gain.value=.7;master.connect(comp).connect(ctx.destination)}return ctx}
+function tone(f,t,dur,kind,vol){const o=[],g=ctx.createGain(),end=t+dur;let stopAt;
+  const add=(type,mul,amp)=>{const x=ctx.createOscillator(),a=ctx.createGain();x.type=type;x.frequency.value=f*mul;a.gain.value=amp;x.connect(a).connect(g);o.push(x)};
+  g.gain.setValueAtTime(0,t);
+  if(kind==='piano'){add('triangle',1,1);add('sine',2,.25);add('sine',3,.06);g.gain.linearRampToValueAtTime(vol,t+.006);g.gain.setTargetAtTime(vol*.05,t+.01,.9);g.gain.setTargetAtTime(0,end,.08);stopAt=end+.5}
+  else if(kind==='organ'){add('sine',1,1);add('sine',2,.5);add('sine',4,.2);add('sine',.5,.3);g.gain.linearRampToValueAtTime(vol*.7,t+.03);g.gain.setTargetAtTime(0,end-.02,.04);stopAt=end+.3}
+  else if(kind==='box'){add('sine',2,1);add('sine',8,.12);g.gain.linearRampToValueAtTime(vol,t+.003);g.gain.setTargetAtTime(0,t+.005,.35);stopAt=t+Math.max(dur,1.8)}
+  else{add('sine',1,1);add('triangle',2,.08);g.gain.linearRampToValueAtTime(vol*.8,t+.06);g.gain.setTargetAtTime(0,end-.03,.06);stopAt=end+.4}
+  g.connect(master);o.forEach(x=>{x.start(t);x.stop(stopAt)});nodes.push(...o)}
+function start(){audio();ctx.resume();const spb=60/bpm(),kind=$('snd').value;if(pos>=song.total)pos=0;
+  t0=ctx.currentTime+.06-pos*spb;
+  song.voices.forEach((v,i)=>{if(muted.has(i))return;v.notes.forEach(n=>{if(n.s<pos-1e-6||!n.m.length)return;
+    const vol=.32/Math.sqrt(n.m.length)*(i===0?1:.75);n.m.forEach(m=>tone(440*2**((m+tr()-69)/12),t0+n.s*spb,n.d*spb*.95,kind,vol))})});
+  playing=true;$('play').textContent='❚❚ Pause';tick()}
+function halt(){nodes.forEach(x=>{try{x.stop()}catch(e){}});nodes=[];cancelAnimationFrame(raf);playing=false;$('play').textContent='▶ Abspielen'}
+function restart(){halt();start()}
+function tick(){pos=(ctx.currentTime-t0)/(60/bpm());
+  if(pos>=song.total){if($('loop').checked){pos=0;restart();return}pos=song.total;halt();draw();clock();return}
+  draw();clock();const r=$('roll'),x=20+pos*PPB;if(x>r.scrollLeft+r.clientWidth*.8||x<r.scrollLeft)r.scrollLeft=x-r.clientWidth*.2;
+  raf=requestAnimationFrame(tick)}
+
+$('play').onclick=()=>{if(!song.total)return;try{playing?(halt(),draw()):start()}catch(e){status('Ton konnte nicht starten: '+e.message,true)}};
+$('stop').onclick=()=>{halt();pos=0;$('roll').scrollLeft=0;draw();clock()};
+$('roll').onclick=e=>{const r=$('roll'),b=(e.clientX-r.getBoundingClientRect().left+r.scrollLeft-20)/PPB;pos=Math.max(0,Math.min(song.total,b));
+  if(playing)restart();else{draw();clock()}};
+$('bpm').oninput=()=>{$('bpmv').textContent=bpm();clock();if(playing)restart()};
+for(let i=-12;i<=12;i++){const o=document.createElement('option');o.value=i;o.textContent=(i>0?'+':'')+i+(i?' Halbtöne':' (Original)');if(!i)o.selected=true;$('tr').append(o)}
+$('tr').onchange=()=>{draw();if(playing)restart()};
+$('snd').onchange=()=>{if(playing)restart()};
+let tm;$('txt').oninput=()=>{clearTimeout(tm);tm=setTimeout(()=>{const p=playing;halt();load();if(p)start()},400)};
+$('bpb').oninput=()=>{draw();info()};
+$('title').oninput=()=>store.set('nb-title',$('title').value);
+$('demo').onclick=()=>{halt();pos=0;$('txt').value=DEMO;$('title').value='Alle meine Entchen';$('bpm').value=100;$('bpmv').textContent=100;$('bpb').value=4;load()};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('title').value+'\n'+$('txt').value);$('copy').textContent='Kopiert ✓'}catch(e){$('copy').textContent='Kopieren nicht erlaubt'}setTimeout(()=>$('copy').textContent='Notentext kopieren',1800)};
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)){e.preventDefault();$('play').click()}});
+new ResizeObserver(()=>draw()).observe($('roll'));
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>draw());
+new MutationObserver(()=>draw()).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+
+// --- Scannen ---
+function status(t,err){$('status').textContent=t;$('status').className='small'+(err?' err':'')}
+async function shrink(file){const img=await createImageBitmap(file),k=Math.min(1,2000/Math.max(img.width,img.height));
+  const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(r,'image/jpeg',.9))}
+const PROMPT=`Du bist ein Experte für Notenerkennung (Optical Music Recognition). Lies das Notenblatt auf dem Bild so genau wie möglich.
+Antworte NUR mit JSON, ohne Erklärung und ohne Markdown, genau in diesem Format:
+{"title":"Titel oder leer","bpm":100,"beatsPerBar":4,"voices":[{"name":"Melodie","notes":[{"p":"C4","d":1},{"p":"E4+G4","d":0.5},{"p":"r","d":1}]}]}
+Regeln:
+- "p": Tonhöhe in wissenschaftlicher Schreibweise, eingestrichenes C (Mittel-C) = C4. Vorzeichen als # oder b (z.B. F#4, Bb3). Akkorde mit + verbinden. Pause = "r".
+- Wende die Tonart-Vorzeichen und alle Versetzungszeichen (gelten bis Taktende) bereits an: jede Note mit ihrer klingenden Tonhöhe.
+- "d": Dauer in Viertelschlägen (Viertel=1, Achtel=0.5, Sechzehntel=0.25, Halbe=2, Ganze=4, punktierte Viertel=1.5, Triole-Achtel=0.3333). Bindebögen (gleiche Tonhöhe) zu einer Note zusammenfassen.
+- Eine Stimme pro Notensystem-Zeile (z.B. Violinschlüssel = "Melodie"/"Rechte Hand", Bassschlüssel = "Bass"/"Linke Hand"). Alle Zeilen (Systeme) der Seite der Reihe nach anhängen. Wiederholungszeichen ausschreiben.
+- Jede Stimme muss pro Takt genau so viele Schläge haben wie die Taktart vorgibt; fülle Lücken mit Pausen. Auftakt nur mit seiner echten Länge.
+- "beatsPerBar": Anzahl Viertel pro Takt (3/4 → 3, 6/8 → 3). "bpm": aus der Tempoangabe, sonst ein passendes Tempo schätzen.
+- Liedtexte, Akkordsymbole und Fingersätze ignorieren.
+- Wenn auf dem Bild keine lesbaren Noten sind: {"error":"kurze Begründung auf Deutsch"}`;
+function toText(j){return(j.voices||[]).map((v,i)=>{let t=0;const per=+j.beatsPerBar||4;return(v.name||'Stimme '+(i+1)).replace(/[:|]/g,' ')+': '+(v.notes||[]).map(n=>{
+  const d=Math.round((+n.d||1)*1000)/1000,s=String(n.p||'r').replace(/\s/g,'')+(d===1?'':':'+d);t+=d;return Math.abs(t/per-Math.round(t/per))<1e-3?s+' |':s}).join(' ').replace(/\s\|$/,'')}).join('\n')}
+const b64=blob=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=no;r.readAsDataURL(blob)});
+function errText(e){
+  if(e instanceof Anthropic.AuthenticationError)return 'Der Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.';
+  if(e instanceof Anthropic.PermissionDeniedError)return 'Der Schlüssel darf dieses Modell nicht nutzen.';
+  if(e instanceof Anthropic.RateLimitError)return 'Gerade zu viele Anfragen – bitte kurz warten.';
+  if(e instanceof Anthropic.BadRequestError)return /credit/i.test(e.message)?'Kein Guthaben mehr auf dem Anthropic-Konto.':'Anfrage abgelehnt: '+e.message;
+  if(e instanceof Anthropic.APIConnectionError)return 'Keine Verbindung – zum Scannen brauchst du Internet.';
+  if(e instanceof Anthropic.APIError)return 'Fehler vom Server ('+e.status+'). Bitte später nochmal.';
+  if(e instanceof SyntaxError)return 'Die Antwort war unlesbar. Versuch es mit einem schärferen Foto nochmal.';
+  return 'Das hat nicht geklappt: '+(e.message||e)}
+async function scan(blob){const key=store.get('nb-key');
+  if(!key){status('Zum Scannen fehlt noch der Claude-Schlüssel – siehe Einstellungen unten.',true);$('set').open=true;$('set').scrollIntoView({behavior:'smooth'});return}
+  $('again').disabled=true;status('Claude liest die Noten … (das dauert meist 20–60 Sekunden)');
+  try{const client=new Anthropic({apiKey:key,dangerouslyAllowBrowser:true});
+    const stream=client.beta.messages.stream({model:'claude-opus-5-5',max_tokens:32000,
+      betas:['server-side-fallback-2026-07-01'],fallbacks:'default',output_config:{effort:'high'},
+      messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:await b64(blob)}},{type:'text',text:PROMPT}]}]});
+    let n=0;stream.on('text',d=>{n+=d.length;status('Claude schreibt die Noten auf … ('+n+' Zeichen)')});
+    const msg=await stream.finalMessage();
+    if(msg.stop_reason==='refusal'){status('Claude hat das Bild abgelehnt. Bitte ein anderes Foto versuchen.',true);return}
+    const txt=msg.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+    const j=JSON.parse(txt.slice(txt.indexOf('{'),txt.lastIndexOf('}')+1));
+    if(j.error){status('Keine Noten erkannt: '+j.error,true);return}
+    const text=toText(j);if(!text.trim())throw new Error('Keine Noten in der Antwort.');
+    halt();pos=0;$('txt').value=text;if(j.title)$('title').value=j.title;
+    const bp=Math.round(Math.min(220,Math.max(30,+j.bpm||100)));$('bpm').value=bp;$('bpmv').textContent=bp;$('bpb').value=Math.round(+j.beatsPerBar||4);
+    load();$('roll').scrollLeft=0;status('Fertig! '+song.voices.length+(song.voices.length===1?' Stimme':' Stimmen')+' erkannt – drück auf Abspielen.')}
+  catch(e){status(errText(e),true)}
+  finally{$('again').disabled=!lastBlob}}
+async function take(file){if(!file||!file.type.startsWith('image/')){status('Bitte ein Bild wählen (JPG, PNG …).',true);return}
+  try{lastBlob=await shrink(file)}catch(e){status('Bild konnte nicht geöffnet werden.',true);return}
+  $('again').disabled=false;
+  const im=new Image();im.src=URL.createObjectURL(lastBlob);im.alt='Gescanntes Notenblatt';$('thumb').replaceChildren(im);scan(lastBlob)}
+$('cam').onchange=e=>{take(e.target.files[0]);e.target.value=''};
+$('pick').onchange=e=>{take(e.target.files[0]);e.target.value=''};
+$('again').onclick=()=>lastBlob&&scan(lastBlob);
+const dz=$('drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
+dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');take(e.dataTransfer.files[0])};
+
+$('txt').value=store.get('nb-txt')||DEMO;$('title').value=store.get('nb-title')||'Alle meine Entchen';load();
+function keyInfo(){const k=store.get('nb-key');$('keyst').textContent=k?'Schlüssel gespeichert (…'+k.slice(-4)+').':'Noch kein Schlüssel gespeichert.'}
+$('savekey').onclick=()=>{const k=$('key').value.trim();if(!k.startsWith('sk-ant-')){$('keyst').textContent='Das sieht nicht nach einem Schlüssel aus (beginnt mit sk-ant-).';return}store.set('nb-key',k);$('key').value='';keyInfo();status('Schlüssel gespeichert – du kannst jetzt scannen.')};
+$('delkey').onclick=()=>{try{localStorage.removeItem('nb-key')}catch(e){}keyInfo()};
+keyInfo();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>
